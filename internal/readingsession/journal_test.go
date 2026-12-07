@@ -13,12 +13,14 @@ import (
 )
 
 type fakeJournal struct {
-	mu       sync.Mutex
-	opened   [][]models.Reading
-	closed   []models.Reading
-	closeErr error
-	openErrs int // fail this many next OpenSessions calls
-	openTry  int // OpenSessions calls, failed ones included
+	mu        sync.Mutex
+	opened    [][]models.Reading
+	closed    []models.Reading
+	closeErr  error
+	openErrs  int // fail this many next OpenSessions calls
+	openTry   int // OpenSessions calls, failed ones included
+	closeErrs int // fail this many next CloseSessions calls
+	closeTry  int // CloseSessions calls, failed ones included
 }
 
 func (j *fakeJournal) OpenSessions(ids []int64, rs []models.Reading) error {
@@ -42,6 +44,11 @@ func (j *fakeJournal) CloseSessions(ids []int64, rs []models.Reading) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.closeTry++
+	if j.closeErrs > 0 {
+		j.closeErrs--
+		return errors.New("database is locked")
+	}
 	if j.closeErr != nil {
 		return j.closeErr
 	}
@@ -276,4 +283,45 @@ func TestRun_FailedCheckpointRetriedNextTick(t *testing.T) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	t.Fatalf("after a failed checkpoint: %d OpenSessions calls, %d succeeded; want the checkpoint retried on the next tick", j.openTry, len(j.opened))
+}
+
+// A transient CloseSessions failure on the final flush is retried (S5): the
+// session is closed exactly once and ShutdownQueue reports success.
+func TestShutdownQueue_RetriesTransientCloseFailure(t *testing.T) {
+	old := shutdownRetryBackoff
+	shutdownRetryBackoff = time.Millisecond
+	defer func() { shutdownRetryBackoff = old }()
+	j := &fakeJournal{closeErrs: 1}
+	a := New(&recordingStore{}, 5*time.Second, time.Minute).WithJournal(j)
+	mustStore(t, a, read("E1", "almacen", 0, -60))
+	q := &failingQueue{}
+	if err := ShutdownQueue(a, q); err != nil {
+		t.Fatalf("ShutdownQueue = %v; want nil after a retried close", err)
+	}
+	if !q.flushed {
+		t.Error("queue not flushed")
+	}
+	if len(j.closed) != 1 || j.closeTry != 2 {
+		t.Fatalf("closed = %+v after %d tries; want E1 once after 2", j.closed, j.closeTry)
+	}
+}
+
+// A persistent failure gives up after exactly shutdownFlushAttempts tries.
+func TestShutdownQueue_PersistentCloseFailureAfterThreeAttempts(t *testing.T) {
+	old := shutdownRetryBackoff
+	shutdownRetryBackoff = time.Millisecond
+	defer func() { shutdownRetryBackoff = old }()
+	j := &fakeJournal{closeErr: errors.New("disk busy")}
+	a := New(&recordingStore{}, 5*time.Second, time.Minute).WithJournal(j)
+	mustStore(t, a, read("E1", "almacen", 0, -60))
+	q := &failingQueue{}
+	if err := ShutdownQueue(a, q); err == nil {
+		t.Fatal("ShutdownQueue = nil; want the persistent close error")
+	}
+	if !q.flushed {
+		t.Error("queue not flushed")
+	}
+	if j.closeTry != 3 {
+		t.Fatalf("CloseSessions tries = %d; want 3", j.closeTry)
+	}
 }

@@ -358,9 +358,28 @@ func (a *Aggregator) Run(ctx context.Context, tick time.Duration) {
 // queue), queues every session after any in-flight tick, and always flushes
 // the queue's write buffer, so a following Close persists what was queued.
 // Call it after the antennas stopped and before closing the queue.
+// shutdownFlushAttempts bounds the final FlushAll tries; a transient
+// failure (e.g. a lock beyond busy_timeout) is retried after
+// shutdownRetryBackoff, like the async writer (issue #156, S5).
+const shutdownFlushAttempts = 3
+
+var shutdownRetryBackoff = 100 * time.Millisecond
+
 func ShutdownQueue(a *Aggregator, queue Flusher) error {
 	a.mu.Lock()
 	a.stopped = true
 	a.mu.Unlock()
-	return errors.Join(a.FlushAll(), queue.Flush())
+	var errs []error
+	for i := 0; i < shutdownFlushAttempts; i++ {
+		if i > 0 {
+			time.Sleep(shutdownRetryBackoff)
+		}
+		err := a.FlushAll()
+		if err == nil {
+			errs = nil
+			break
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(append(errs, queue.Flush())...)
 }

@@ -74,6 +74,32 @@ func TestNewSQLite_FileURIConnectionsSyncCommits(t *testing.T) {
 	}
 }
 
+// A URI's own synchronous pragma must not win over FULL (L7 a): the driver
+// sorts _pragma values, so FULL is enforced by a connection hook.
+func TestNewSQLite_FileURIOwnSynchronousIsOverridden(t *testing.T) {
+	t.Chdir(t.TempDir())
+	c, err := NewSQLite("file:cache.db?_pragma=synchronous(NORMAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		conn, err := c.GetDB().Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var mode int
+		if err := conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&mode); err != nil {
+			t.Fatal(err)
+		}
+		if mode != 2 {
+			t.Errorf("connection %d: PRAGMA synchronous = %d; want 2 (FULL)", i, mode)
+		}
+	}
+}
+
 func TestSQLiteDSN_MemoryUnchanged(t *testing.T) {
 	if got := sqliteDSN(":memory:"); got != ":memory:" {
 		t.Errorf("sqliteDSN(:memory:) = %q", got)

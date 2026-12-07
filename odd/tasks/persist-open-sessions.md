@@ -20,7 +20,7 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 - T5 re-verify T4 (Risk item 1). Commit: n/a. Verdict FAIL (5 edge findings, see L6) -> T6
 - T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: 1789666 (done)
 - T7 re-verify T6 (Risk item 1). Commit: n/a. Verdict FAIL (L7) -> T8
-- T8 [S5,S6] fix T7 findings (L7 a-b). Route: worker, test-first. Commit: pending
+- T8 [S5,S6] fix T7 findings (L7 a-b). Route: worker, test-first. Commit: pending SHA (done)
 - T9 re-verify T8 (Risk item 1). Commit: n/a
 
 ## Log

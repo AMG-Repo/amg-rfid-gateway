@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 
 	"github.com/amg-rfid/amg-rfid-gateway/internal/uuidutil"
 	"github.com/amg-rfid/amg-rfid-shared-go/models"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const (
@@ -97,6 +98,17 @@ func sqliteDSN(dbPath string) string {
 		return dbPath + "&" + pragmas
 	}
 	return dbPath + "?" + pragmas
+}
+
+// The driver applies DSN _pragma values sorted (busy_timeout first, then
+// lexicographic), so a URI's own synchronous(NORMAL) could win over the
+// appended FULL. Connection hooks run after the DSN pragmas, so this one
+// enforces synchronous=FULL on every new pooled connection (issue #156, S6).
+func init() {
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		_, err := conn.ExecContext(context.Background(), "PRAGMA synchronous = FULL", nil)
+		return err
+	})
 }
 
 // NewSQLite creates a new SQLite cache instance.
