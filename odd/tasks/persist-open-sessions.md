@@ -18,8 +18,10 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 - T3 independent verify (Risk item 1: new table + readings written on recovery). Commit: n/a. Verdict FAIL (3 defects, see L3) -> T4
 - T4 [S1,S4,S5,S6] fix verify defects: synchronous=FULL on every pooled connection (DSN); journal keyed by a per-session id (no shared row for equal first-read times); retry-overflow keeps journal rows so the next start recovers them (logged). Route: inline, test-first. Commit: see git log (fix commit after 88f90c6)
 - T5 re-verify T4 (Risk item 1). Commit: n/a. Verdict FAIL (5 edge findings, see L6) -> T6
-- T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: this commit (done)
-- T7 re-verify T6 (Risk item 1). Commit: n/a
+- T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: 1789666 (done)
+- T7 re-verify T6 (Risk item 1). Commit: n/a. Verdict FAIL (L7) -> T8
+- T8 [S5,S6] fix T7 findings (L7 a-b). Route: worker, test-first. Commit: pending
+- T9 re-verify T8 (Risk item 1). Commit: n/a
 
 ## Log
 
@@ -34,3 +36,7 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
   c) L5 wording: a session evicted from the retry list is only recoverable if its journal row exists (its open insert or a checkpoint succeeded). Fix: overflow log says journaled sessions are recovered on the next start; no promise otherwise.
   d) S4: a failed Checkpoint still advances Run's checkpoint timer, so one failure can leave ~10 s unpersisted. Fix: only advance the timer after a successful Checkpoint (retry on the next 1 s tick). Test via an observable effect (e.g. a fake journal whose first OpenSessions checkpoint call fails is retried on the next tick).
   e) README.md:14: "up to the last 5s" is not an upper bound when SD writes fail. Fix wording: normally up to the last 5 s; more if writing to the cache fails.
+- L7 verifier T7 FAIL findings (parent decision):
+  a) S6: modernc.org/sqlite v1.48.2 sorts `_pragma` values (busy_timeout first, then lexicographic), so a URI's own `_pragma=synchronous(NORMAL)` can win over the appended FULL on new pooled connections. Fix: enforce synchronous=FULL on every new connection regardless of DSN, e.g. with the driver's connection hook (`sqlite.RegisterConnectionHook` or equivalent in v1.48.2; confirm in the module source that it runs after DSN pragmas), and keep the DSN pragma. Test: a `file:` URI that sets `_pragma=synchronous(NORMAL)` still yields synchronous=2 on several pooled connections.
+  b) S5: a clean stop calls FlushAll once; a transient CloseSessions failure (e.g. a lock beyond busy_timeout) leaves the session only at its older journal snapshot, while the old path got the async writer's retries. Fix: ShutdownQueue retries the final FlushAll a bounded number of times (3 attempts with a short backoff, like the writer) while it fails. Test: a fake journal whose first CloseSessions fails and second succeeds -> ShutdownQueue returns nil and the session is closed exactly once.
+  c) Out of scope (pre-existing, not #156): a `file:` data_path with a query gets `/cache.db` appended after the query by cmd/gateway path joining. Not fixed here; candidate follow-up issue.
