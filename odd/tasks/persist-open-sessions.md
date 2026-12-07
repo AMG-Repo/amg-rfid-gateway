@@ -17,7 +17,9 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 - T2 [S1] README: document persistence and its limits (docs last, per user). Commit: next commit (done)
 - T3 independent verify (Risk item 1: new table + readings written on recovery). Commit: n/a. Verdict FAIL (3 defects, see L3) -> T4
 - T4 [S1,S4,S5,S6] fix verify defects: synchronous=FULL on every pooled connection (DSN); journal keyed by a per-session id (no shared row for equal first-read times); retry-overflow keeps journal rows so the next start recovers them (logged). Route: inline, test-first. Commit: see git log (fix commit after 88f90c6)
-- T5 re-verify T4 (Risk item 1). Commit: n/a
+- T5 re-verify T4 (Risk item 1). Commit: n/a. Verdict FAIL (5 edge findings, see L6) -> T6
+- T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: pending
+- T7 re-verify T6 (Risk item 1). Commit: n/a
 
 ## Log
 
@@ -26,3 +28,9 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 - L3 verifier T3 FAIL: (1) WAL + synchronous=NORMAL on one pooled connection: a power cut can lose committed journal rows; (2) two sessions with the same first_ns share an upsert key, an older close can delete the newer row; (3) retry-overflow drops sessions from memory but leaves journal rows, recovered on next start with stale snapshot.
 - L4 user decision on (1): "synchronous=FULL en todas las conexiones (Recomendado)" — S6: every pooled SQLite connection uses synchronous=FULL (whole cache, not only sessions).
 - L5 decision on (3): keep rows; a session dropped from the in-memory retry list is recovered from the journal on the next start at its last journaled read (better than loss); log says so.
+- L6 verifier T5 FAIL findings to fix (parent decision, in scope of S1/S4/S6):
+  a) S6: a configured `file:` data_path URI bypasses the DSN pragmas (internal/cache/sqlite.go sqliteDSN). Fix: `file:` URIs also get busy_timeout and synchronous(FULL) appended (`?` or `&` as needed); exact `:memory:` stays unchanged. Test: a `file:` URI path yields synchronous=2 on several pooled connections.
+  b) S1: if startup recovery fails, rows remain and a new run's wall-clock-seeded ids could collide with them. Fix: WithJournal raises the aggregator's lastID above the journal's largest existing session_id when the journal can report it (e.g. cache.SQLite.MaxOpenSessionID). Test: with a leftover row of id N >= seed, a new session gets id > N and the leftover row is untouched.
+  c) L5 wording: a session evicted from the retry list is only recoverable if its journal row exists (its open insert or a checkpoint succeeded). Fix: overflow log says journaled sessions are recovered on the next start; no promise otherwise.
+  d) S4: a failed Checkpoint still advances Run's checkpoint timer, so one failure can leave ~10 s unpersisted. Fix: only advance the timer after a successful Checkpoint (retry on the next 1 s tick). Test via an observable effect (e.g. a fake journal whose first OpenSessions checkpoint call fails is retried on the next tick).
+  e) README.md:14: "up to the last 5s" is not an upper bound when SD writes fail. Fix wording: normally up to the last 5 s; more if writing to the cache fails.
