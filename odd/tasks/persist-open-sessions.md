@@ -13,8 +13,8 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 
 ## Tasks
 
-- T1 [S1-S5] cache: `open_sessions` table + OpenSessions/CloseSessions/RecoverOpenSessions; aggregator journal (insert on open, 5 s checkpoint, atomic close); main recovers on start before antennas. Route: inline, test-first. Commit: pending
-- T2 [S1] README: document persistence and its limits (docs last, per user). Commit: pending
+- T1 [S1-S5] cache: `open_sessions` table + OpenSessions/CloseSessions/RecoverOpenSessions; aggregator journal (insert on open, 5 s checkpoint, atomic close); main recovers on start before antennas. Route: inline, test-first. Commit: 6a40df0 (done; ~620 lines, one slice: cache + aggregator + wiring are one behavior)
+- T2 [S1] README: document persistence and its limits (docs last, per user). Commit: next commit (done)
 - T3 independent verify (Risk item 1: new table + readings written on recovery). Commit: n/a
 
 ## Log
