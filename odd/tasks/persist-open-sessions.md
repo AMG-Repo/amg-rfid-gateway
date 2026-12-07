@@ -21,7 +21,7 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 - T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: 1789666 (done)
 - T7 re-verify T6 (Risk item 1). Commit: n/a. Verdict FAIL (L7) -> T8
 - T8 [S5,S6] fix T7 findings (L7 a-b). Route: worker, test-first. Commit: 1b62b5e (done)
-- T9 re-verify T8 (Risk item 1). Commit: n/a
+- T9 re-verify T8 (Risk item 1). Commit: n/a. Verdict PASS S1-S6 (L8)
 
 ## Log
 
@@ -40,3 +40,4 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
   a) S6: modernc.org/sqlite v1.48.2 sorts `_pragma` values (busy_timeout first, then lexicographic), so a URI's own `_pragma=synchronous(NORMAL)` can win over the appended FULL on new pooled connections. Fix: enforce synchronous=FULL on every new connection regardless of DSN, e.g. with the driver's connection hook (`sqlite.RegisterConnectionHook` or equivalent in v1.48.2; confirm in the module source that it runs after DSN pragmas), and keep the DSN pragma. Test: a `file:` URI that sets `_pragma=synchronous(NORMAL)` still yields synchronous=2 on several pooled connections.
   b) S5: a clean stop calls FlushAll once; a transient CloseSessions failure (e.g. a lock beyond busy_timeout) leaves the session only at its older journal snapshot, while the old path got the async writer's retries. Fix: ShutdownQueue retries the final FlushAll a bounded number of times (3 attempts with a short backoff, like the writer) while it fails. Test: a fake journal whose first CloseSessions fails and second succeeds -> ShutdownQueue returns nil and the session is closed exactly once.
   c) Out of scope (pre-existing, not #156): a `file:` data_path with a query gets `/cache.db` appended after the query by cmd/gateway path joining. Not fixed here; candidate follow-up issue.
+- L8 verifier T9: S1-S5 and L7 b PASS; S6 tests PASS; the driver source check was interrupted and completed by the parent: modernc.org/sqlite@v1.48.2 newConn applies DSN _pragma values (conn.go:77) before Open runs connection hooks (driver.go:113-117); a failing hook closes the connection and returns "connection hook: ..." (connection rejected, acceptable under S6). Non-blocking: the hook applies to every modernc connection in the process (only internal/cache uses it). Follow-up issue candidate: L7 c (file: data_path with a query + cache.db joining).
