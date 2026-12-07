@@ -95,7 +95,15 @@ func main() {
 
 	// Merge repeated reads of one tag into reading sessions before they reach
 	// the upload queue; the event bus and stats still see every raw read.
-	sessions := readingsession.New(cacheStore, cfg.ReadingSessionIdle, cfg.ReadingSessionMax)
+	// Sessions left open by an unclean exit (power cut, SIGKILL, crash) are
+	// queued first, closed at their last journaled read; a failure keeps them
+	// journaled for the next start.
+	if n, err := cacheStore.RecoverOpenSessions(); err != nil {
+		log.Printf("Failed to recover open reading sessions: %v", err)
+	} else if n > 0 {
+		log.Printf("Recovered %d reading session(s) left open by an unclean exit", n)
+	}
+	sessions := readingsession.New(cacheStore, cfg.ReadingSessionIdle, cfg.ReadingSessionMax).WithJournal(cacheStore)
 	sessionsCtx, sessionsCancel := context.WithCancel(context.Background())
 	defer sessionsCancel()
 	sessionsDone := make(chan struct{})

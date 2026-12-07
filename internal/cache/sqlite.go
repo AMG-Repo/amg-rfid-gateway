@@ -165,6 +165,12 @@ func NewSQLite(dbPath string) (*SQLite, error) {
 		return nil, fmt.Errorf("failed to migrate settings table: %w", err)
 	}
 
+	// Open reading session journal, recovered after an unclean exit (additive)
+	if err := migrateOpenSessionsTable(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to migrate open sessions table: %w", err)
+	}
+
 	// HAPPY PATH: Create cache instance with buffered channel
 	cache := &SQLite{
 		db:       db,
