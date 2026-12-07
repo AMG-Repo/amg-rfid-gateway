@@ -80,16 +80,23 @@ func (c *SQLite) countDropped(n int, reason string) {
 // sqliteBusyTimeoutMs is how long a connection waits for a locked database.
 const sqliteBusyTimeoutMs = 5000
 
-// sqliteDSN adds per-connection pragmas to a file path; in-memory and URI
-// paths are left as given.
+// sqliteDSN adds per-connection pragmas to a file path or a `file:` URI;
+// only the exact in-memory path is left as given.
 func sqliteDSN(dbPath string) string {
-	if dbPath == ":memory:" || strings.HasPrefix(dbPath, "file:") {
+	if dbPath == ":memory:" {
 		return dbPath
 	}
 	// synchronous(FULL) on every pooled connection: each commit is synced to
 	// storage, so queued readings and open-session journal rows survive a
 	// power cut (issue #156). The pragma is per connection, hence the DSN.
-	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=synchronous(FULL)", dbPath, sqliteBusyTimeoutMs)
+	pragmas := fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=synchronous(FULL)", sqliteBusyTimeoutMs)
+	if !strings.HasPrefix(dbPath, "file:") {
+		return "file:" + dbPath + "?" + pragmas
+	}
+	if strings.Contains(dbPath, "?") {
+		return dbPath + "&" + pragmas
+	}
+	return dbPath + "?" + pragmas
 }
 
 // NewSQLite creates a new SQLite cache instance.

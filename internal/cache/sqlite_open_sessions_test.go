@@ -165,3 +165,22 @@ func TestOpenAndCloseSessions_RejectMismatchedIDs(t *testing.T) {
 		t.Errorf("RecoverOpenSessions = %d; want 0", n)
 	}
 }
+
+// MaxOpenSessionID reports the largest journaled session id, 0 when empty.
+func TestMaxOpenSessionID(t *testing.T) {
+	c, err := NewSQLite(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if got, err := c.MaxOpenSessionID(); err != nil || got != 0 {
+		t.Fatalf("empty MaxOpenSessionID = %d, %v; want 0, nil", got, err)
+	}
+	now := time.Now()
+	if err := c.OpenSessions([]int64{7, 42}, []models.Reading{openSession("A", now, now, 1, -60), openSession("B", now, now, 1, -60)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.MaxOpenSessionID(); err != nil || got != 42 {
+		t.Fatalf("MaxOpenSessionID = %d, %v; want 42, nil", got, err)
+	}
+}

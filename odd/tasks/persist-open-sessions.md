@@ -18,7 +18,7 @@ Branch `feat/persist-open-sessions` from origin/main 8ebb966 (v0.8.8). Worktree
 - T3 independent verify (Risk item 1: new table + readings written on recovery). Commit: n/a. Verdict FAIL (3 defects, see L3) -> T4
 - T4 [S1,S4,S5,S6] fix verify defects: synchronous=FULL on every pooled connection (DSN); journal keyed by a per-session id (no shared row for equal first-read times); retry-overflow keeps journal rows so the next start recovers them (logged). Route: inline, test-first. Commit: see git log (fix commit after 88f90c6)
 - T5 re-verify T4 (Risk item 1). Commit: n/a. Verdict FAIL (5 edge findings, see L6) -> T6
-- T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: pending
+- T6 [S1,S4,S6] fix T5 findings (L6 a-e). Route: worker, test-first. Commit: this commit (done)
 - T7 re-verify T6 (Risk item 1). Commit: n/a
 
 ## Log

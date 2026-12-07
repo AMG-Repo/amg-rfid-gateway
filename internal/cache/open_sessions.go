@@ -167,3 +167,14 @@ func queueSessions(tx *sql.Tx, rs []models.Reading) error {
 	}
 	return nil
 }
+
+// MaxOpenSessionID returns the largest journaled session id, or 0 when the
+// journal is empty. The aggregator starts its ids above it, so a row left by
+// a failed recovery is never reused by a new session.
+func (c *SQLite) MaxOpenSessionID() (int64, error) {
+	var id int64
+	if err := c.db.QueryRow(`SELECT COALESCE(MAX(session_id), 0) FROM open_sessions`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("failed to read max open session id: %w", err)
+	}
+	return id, nil
+}

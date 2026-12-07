@@ -111,7 +111,22 @@ func New(next Store, idle, max time.Duration) *Aggregator {
 // before the first Store.
 func (a *Aggregator) WithJournal(j Journal) *Aggregator {
 	a.journal = j
+	// Rows left by a failed recovery may hold ids at or above the wall-clock
+	// seed: start above the largest one so a new session never reuses it.
+	if m, ok := j.(maxSessionIDer); ok {
+		max, err := m.MaxOpenSessionID()
+		if err != nil {
+			log.Printf("[Sessions] failed to read the largest journaled session id, keeping the clock seed: %v", err)
+		} else if max > a.lastID {
+			a.lastID = max
+		}
+	}
 	return a
+}
+
+// maxSessionIDer is an optional Journal that reports its largest session id.
+type maxSessionIDer interface {
+	MaxOpenSessionID() (int64, error)
 }
 
 // Store adds one raw read to its session. It only fails for an invalid
@@ -221,13 +236,14 @@ func (a *Aggregator) Checkpoint() error {
 
 // addClosing appends a closed session to the retry list, dropping the oldest
 // beyond maxClosing. Callers hold mu. With a journal, a dropped session keeps
-// its journal row (the close never ran), so the next start recovers it at its
-// last journaled read instead of losing it.
+// its journal row if it has one (its open write or a checkpoint succeeded),
+// so the next start recovers it at its last journaled read; a session never
+// journaled is lost.
 func (a *Aggregator) addClosing(rs ...closedSession) {
 	a.closing = append(a.closing, rs...)
 	if over := len(a.closing) - maxClosing; over > 0 {
 		if a.journal != nil {
-			log.Printf("[Sessions] retry list full: dropping %d oldest sessions from memory; the next start recovers them from the journal", over)
+			log.Printf("[Sessions] retry list full: dropping %d oldest sessions from memory; those already journaled are recovered on the next start", over)
 		} else {
 			log.Printf("[Sessions] retry list full: dropping %d oldest sessions", over)
 		}
@@ -326,9 +342,12 @@ func (a *Aggregator) Run(ctx context.Context, tick time.Duration) {
 				log.Printf("[Sessions] failed to queue closed sessions: %v", err)
 			}
 			if now.Sub(lastCheckpoint) >= CheckpointInterval {
-				lastCheckpoint = now
+				// Advance only on success: a failed checkpoint is retried on the
+				// next tick instead of one full interval later.
 				if err := a.Checkpoint(); err != nil {
 					log.Printf("[Sessions] failed to checkpoint open sessions: %v", err)
+				} else {
+					lastCheckpoint = now
 				}
 			}
 		}

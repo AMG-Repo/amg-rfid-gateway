@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 )
@@ -30,5 +31,51 @@ func TestNewSQLite_EveryConnectionSyncsCommits(t *testing.T) {
 		if mode != 2 {
 			t.Errorf("connection %d: PRAGMA synchronous = %d; want 2 (FULL)", i, mode)
 		}
+	}
+}
+
+// A configured `file:` URI data path must get the same per-connection pragmas
+// (issue #156, S6): synchronous=FULL on every pooled connection.
+func TestNewSQLite_FileURIConnectionsSyncCommits(t *testing.T) {
+	// Relative URI from a temp working dir: filepath.Dir("file:cache.db") is
+	// ".", so NewSQLite creates no stray "file:" directory.
+	t.Chdir(t.TempDir())
+	for _, path := range []string{"file:cache.db", "file:cache2.db?cache=private"} {
+		c, err := NewSQLite(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		var conns []*sql.Conn
+		for i := 0; i < 3; i++ {
+			conn, err := c.GetDB().Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conns = append(conns, conn)
+			var mode, busy int
+			if err := conn.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil {
+				t.Fatal(err)
+			}
+			if mode != 2 {
+				t.Errorf("%s connection %d: PRAGMA synchronous = %d; want 2 (FULL)", path, i, mode)
+			}
+			if busy != sqliteBusyTimeoutMs {
+				t.Errorf("%s connection %d: PRAGMA busy_timeout = %d; want %d", path, i, busy, sqliteBusyTimeoutMs)
+			}
+		}
+		for _, conn := range conns {
+			conn.Close()
+		}
+		c.Close()
+	}
+}
+
+func TestSQLiteDSN_MemoryUnchanged(t *testing.T) {
+	if got := sqliteDSN(":memory:"); got != ":memory:" {
+		t.Errorf("sqliteDSN(:memory:) = %q", got)
 	}
 }

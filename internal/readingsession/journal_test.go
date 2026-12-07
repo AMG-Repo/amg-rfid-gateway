@@ -1,6 +1,7 @@
 package readingsession
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,8 @@ type fakeJournal struct {
 	opened   [][]models.Reading
 	closed   []models.Reading
 	closeErr error
+	openErrs int // fail this many next OpenSessions calls
+	openTry  int // OpenSessions calls, failed ones included
 }
 
 func (j *fakeJournal) OpenSessions(ids []int64, rs []models.Reading) error {
@@ -24,6 +27,11 @@ func (j *fakeJournal) OpenSessions(ids []int64, rs []models.Reading) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.openTry++
+	if j.openErrs > 0 {
+		j.openErrs--
+		return errors.New("disk full")
+	}
 	j.opened = append(j.opened, append([]models.Reading(nil), rs...))
 	return nil
 }
@@ -193,4 +201,79 @@ func TestJournal_OpenThenCheckpointOnlyChanged(t *testing.T) {
 	if calls := j.openCalls(); len(calls) != 3 {
 		t.Fatalf("checkpoint without changes wrote %+v; want no write", calls[3:])
 	}
+}
+
+// A leftover journal row from a failed recovery, with an id at or above the
+// wall-clock seed, must not be reused: the new session gets a larger id and
+// the leftover row is untouched (issue #156, S1).
+func TestWithJournal_NewIDsStartAboveLeftoverRows(t *testing.T) {
+	cache := newCache(t, filepath.Join(t.TempDir(), "cache.db"))
+	defer cache.Close()
+	leftover := time.Now().UnixNano() + int64(time.Hour)
+	old := time.Now().Add(-time.Minute)
+	oldRead := models.Reading{AntennaID: "almacen", GatewayID: "gw", EPC: "OLD", RSSI: -70, Timestamp: old, LastSeen: old, ReadCount: 4}
+	if err := cache.OpenSessions([]int64{leftover}, []models.Reading{oldRead}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New(cache, 5*time.Second, time.Minute).WithJournal(cache)
+	mustStore(t, a, models.Reading{AntennaID: "almacen", GatewayID: "gw", EPC: "NEW", RSSI: -60, Timestamp: time.Now()})
+
+	rows, err := cache.GetDB().Query(`SELECT session_id, epc, read_count FROM open_sessions ORDER BY session_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type row struct {
+		id    int64
+		epc   string
+		count int
+	}
+	var got []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.epc, &r.count); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, r)
+	}
+	if len(got) != 2 || got[0] != (row{leftover, "OLD", 4}) || got[1].epc != "NEW" || got[1].id <= leftover {
+		t.Fatalf("open_sessions = %+v; want leftover {%d OLD 4} untouched and NEW with id > %d", got, leftover, leftover)
+	}
+}
+
+// A failed checkpoint must be retried on the next tick, not one full
+// CheckpointInterval later (issue #156, S4).
+func TestRun_FailedCheckpointRetriedNextTick(t *testing.T) {
+	prev := CheckpointInterval
+	CheckpointInterval = time.Hour
+	t.Cleanup(func() { CheckpointInterval = prev })
+
+	j := &fakeJournal{}
+	a := New(&recordingStore{}, time.Hour, time.Hour).WithJournal(j)
+	now := time.Now()
+	mustStore(t, a, models.Reading{AntennaID: "almacen", GatewayID: "gw", EPC: "E1", RSSI: -60, Timestamp: now})
+	mustStore(t, a, models.Reading{AntennaID: "almacen", GatewayID: "gw", EPC: "E1", RSSI: -55, Timestamp: now.Add(time.Second)})
+	j.mu.Lock()
+	j.openErrs = 1 // the first checkpoint fails
+	j.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx, 10*time.Millisecond); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls := j.openCalls(); len(calls) == 2 {
+			if got := calls[1]; len(got) != 1 || got[0].ReadCount != 2 {
+				t.Fatalf("retried checkpoint wrote %+v; want E1 with 2 reads", got)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	t.Fatalf("after a failed checkpoint: %d OpenSessions calls, %d succeeded; want the checkpoint retried on the next tick", j.openTry, len(j.opened))
 }
