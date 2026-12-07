@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,7 +15,7 @@ import (
 
 	"github.com/amg-rfid/amg-rfid-gateway/internal/uuidutil"
 	"github.com/amg-rfid/amg-rfid-shared-go/models"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 const (
@@ -80,13 +81,34 @@ func (c *SQLite) countDropped(n int, reason string) {
 // sqliteBusyTimeoutMs is how long a connection waits for a locked database.
 const sqliteBusyTimeoutMs = 5000
 
-// sqliteDSN adds per-connection pragmas to a file path; in-memory and URI
-// paths are left as given.
+// sqliteDSN adds per-connection pragmas to a file path or a `file:` URI;
+// only the exact in-memory path is left as given.
 func sqliteDSN(dbPath string) string {
-	if dbPath == ":memory:" || strings.HasPrefix(dbPath, "file:") {
+	if dbPath == ":memory:" {
 		return dbPath
 	}
-	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)", dbPath, sqliteBusyTimeoutMs)
+	// synchronous(FULL) on every pooled connection: each commit is synced to
+	// storage, so queued readings and open-session journal rows survive a
+	// power cut (issue #156). The pragma is per connection, hence the DSN.
+	pragmas := fmt.Sprintf("_pragma=busy_timeout(%d)&_pragma=synchronous(FULL)", sqliteBusyTimeoutMs)
+	if !strings.HasPrefix(dbPath, "file:") {
+		return "file:" + dbPath + "?" + pragmas
+	}
+	if strings.Contains(dbPath, "?") {
+		return dbPath + "&" + pragmas
+	}
+	return dbPath + "?" + pragmas
+}
+
+// The driver applies DSN _pragma values sorted (busy_timeout first, then
+// lexicographic), so a URI's own synchronous(NORMAL) could win over the
+// appended FULL. Connection hooks run after the DSN pragmas, so this one
+// enforces synchronous=FULL on every new pooled connection (issue #156, S6).
+func init() {
+	sqlite.RegisterConnectionHook(func(conn sqlite.ExecQuerierContext, _ string) error {
+		_, err := conn.ExecContext(context.Background(), "PRAGMA synchronous = FULL", nil)
+		return err
+	})
 }
 
 // NewSQLite creates a new SQLite cache instance.
@@ -109,7 +131,7 @@ func NewSQLite(dbPath string) (*SQLite, error) {
 	// Configure SQLite for performance
 	if _, err := db.Exec(`
 		PRAGMA journal_mode = WAL;
-		PRAGMA synchronous = NORMAL;
+		PRAGMA synchronous = FULL;
 		PRAGMA cache_size = -64000;
 		PRAGMA temp_store = MEMORY;
 	`); err != nil {
@@ -163,6 +185,12 @@ func NewSQLite(dbPath string) (*SQLite, error) {
 	if err := migrateSettingsTable(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to migrate settings table: %w", err)
+	}
+
+	// Open reading session journal, recovered after an unclean exit (additive)
+	if err := migrateOpenSessionsTable(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to migrate open sessions table: %w", err)
 	}
 
 	// HAPPY PATH: Create cache instance with buffered channel

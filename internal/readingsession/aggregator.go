@@ -7,6 +7,10 @@
 // highest RSSI. A session is closed once the tag has not been read for the
 // idle window, once it has been open for the max window, or on shutdown, and
 // is then handed to the queue.
+//
+// With a Journal (WithJournal), open sessions are also persisted on open and
+// every CheckpointInterval, so the caller can recover them after an unclean
+// exit (cache.SQLite.RecoverOpenSessions).
 package readingsession
 
 import (
@@ -39,6 +43,21 @@ type Flusher interface {
 	Flush() error
 }
 
+// Journal persists open sessions so an unclean exit does not lose them
+// (cache.SQLite, issue #156). Rows are keyed by a session id unique per
+// session (ids[i] belongs to rs[i]). OpenSessions inserts or updates the rows
+// of open sessions; CloseSessions queues closed sessions and removes their
+// rows atomically.
+type Journal interface {
+	OpenSessions(ids []int64, rs []models.Reading) error
+	CloseSessions(ids []int64, rs []models.Reading) error
+}
+
+// CheckpointInterval is how often Run journals the open sessions that changed
+// since their last write: at most one interval of a session's reads is lost
+// on an unclean exit.
+var CheckpointInterval = 5 * time.Second
+
 type key struct {
 	gateway, antenna, epc string
 }
@@ -48,16 +67,19 @@ type key struct {
 // monotonic readings (time.Now) make the idle and max ages immune to wall
 // clock steps.
 type session struct {
+	id      int64 // journal key, unique per session
 	reading models.Reading
 	firstAt time.Time
 	lastAt  time.Time
+	dirty   bool // changed since its last journal write
 }
 
 // Aggregator implements antenna.Cache in front of the upload queue.
 type Aggregator struct {
-	next Store
-	idle time.Duration
-	max  time.Duration
+	next    Store
+	journal Journal
+	idle    time.Duration
+	max     time.Duration
 
 	// flushMu serializes flushes, so a final flush waits for an in-flight
 	// tick and retries keep their order. Store never takes it.
@@ -65,14 +87,46 @@ type Aggregator struct {
 
 	mu      sync.Mutex
 	open    map[key]*session
-	closing []models.Reading // closed, waiting to be queued (or queue retry)
+	closing []closedSession // closed, waiting to be queued (or queue retry)
 	stopped bool
+	lastID  int64 // last session id handed out
+}
+
+// closedSession is a closed session waiting to be queued, with its journal id.
+type closedSession struct {
+	id      int64
+	reading models.Reading
 }
 
 // New returns an Aggregator that closes a session after idle without reads or
 // after max since its first read, whichever comes first.
 func New(next Store, idle, max time.Duration) *Aggregator {
-	return &Aggregator{next: next, idle: idle, max: max, open: map[key]*session{}}
+	// Session ids start at the wall clock in nanoseconds, so they do not repeat
+	// ids a previous run may have left in the journal if its recovery failed.
+	return &Aggregator{next: next, idle: idle, max: max, open: map[key]*session{}, lastID: time.Now().UnixNano()}
+}
+
+// WithJournal persists open sessions in j: on open, on every Checkpoint, and
+// closed sessions are queued through j.CloseSessions instead of next. Call it
+// before the first Store.
+func (a *Aggregator) WithJournal(j Journal) *Aggregator {
+	a.journal = j
+	// Rows left by a failed recovery may hold ids at or above the wall-clock
+	// seed: start above the largest one so a new session never reuses it.
+	if m, ok := j.(maxSessionIDer); ok {
+		max, err := m.MaxOpenSessionID()
+		if err != nil {
+			log.Printf("[Sessions] failed to read the largest journaled session id, keeping the clock seed: %v", err)
+		} else if max > a.lastID {
+			a.lastID = max
+		}
+	}
+	return a
+}
+
+// maxSessionIDer is an optional Journal that reports its largest session id.
+type maxSessionIDer interface {
+	MaxOpenSessionID() (int64, error)
 }
 
 // Store adds one raw read to its session. It only fails for an invalid
@@ -109,24 +163,91 @@ func (a *Aggregator) Store(r models.Reading) error {
 			if r.RSSI != 0 && (s.reading.RSSI == 0 || r.RSSI > s.reading.RSSI) {
 				s.reading.RSSI = r.RSSI
 			}
+			s.dirty = true
 			return nil
 		}
-		a.addClosing(s.reading)
+		a.addClosing(closedSession{s.id, s.reading})
 		delete(a.open, k)
 	}
 	r.LastSeen = r.Timestamp
 	r.ReadCount = 1
-	a.open[k] = &session{reading: r, firstAt: at, lastAt: at}
+	a.lastID++
+	s := &session{id: a.lastID, reading: r, firstAt: at, lastAt: at}
+	a.open[k] = s
+	if a.journal != nil {
+		// Under mu so the row exists before any flush can close it. Opens are
+		// rare (one per tag pass); a failure only defers the write to the
+		// next checkpoint, it never rejects the read. A unique id per session
+		// keeps a late close of the previous session of the same tag from
+		// deleting this row.
+		if err := a.journal.OpenSessions([]int64{s.id}, []models.Reading{r}); err != nil {
+			log.Printf("[Sessions] failed to journal open session EPC=%s: %v", r.EPC, err)
+			s.dirty = true
+		}
+	}
 	return nil
 }
 
+// Checkpoint journals every open session that changed since its last write.
+// It does nothing without a journal. Sessions whose write fails stay marked
+// for the next checkpoint.
+func (a *Aggregator) Checkpoint() error {
+	if a.journal == nil {
+		return nil
+	}
+	// flushMu keeps a close (which deletes the row) from running between the
+	// snapshot and the write, which would re-create a closed session's row.
+	a.flushMu.Lock()
+	defer a.flushMu.Unlock()
+
+	a.mu.Lock()
+	if a.stopped {
+		a.mu.Unlock()
+		return nil
+	}
+	var batch []models.Reading
+	var ids []int64
+	var keys []key
+	for k, s := range a.open {
+		if s.dirty {
+			s.dirty = false
+			batch = append(batch, s.reading)
+			ids = append(ids, s.id)
+			keys = append(keys, k)
+		}
+	}
+	a.mu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+
+	err := a.journal.OpenSessions(ids, batch)
+	if err != nil {
+		a.mu.Lock()
+		for i, k := range keys {
+			if s, ok := a.open[k]; ok && s.id == ids[i] {
+				s.dirty = true
+			}
+		}
+		a.mu.Unlock()
+	}
+	return err
+}
+
 // addClosing appends a closed session to the retry list, dropping the oldest
-// beyond maxClosing. Callers hold mu.
-func (a *Aggregator) addClosing(rs ...models.Reading) {
+// beyond maxClosing. Callers hold mu. With a journal, a dropped session keeps
+// its journal row if it has one (its open write or a checkpoint succeeded),
+// so the next start recovers it at its last journaled read; a session never
+// journaled is lost.
+func (a *Aggregator) addClosing(rs ...closedSession) {
 	a.closing = append(a.closing, rs...)
 	if over := len(a.closing) - maxClosing; over > 0 {
-		log.Printf("[Sessions] retry list full: dropping %d oldest sessions", over)
-		a.closing = append([]models.Reading(nil), a.closing[over:]...)
+		if a.journal != nil {
+			log.Printf("[Sessions] retry list full: dropping %d oldest sessions from memory; those already journaled are recovered on the next start", over)
+		} else {
+			log.Printf("[Sessions] retry list full: dropping %d oldest sessions", over)
+		}
+		a.closing = append([]closedSession(nil), a.closing[over:]...)
 	}
 }
 
@@ -158,7 +279,7 @@ func (a *Aggregator) flush(final bool, closed func(*session) bool) error {
 	a.closing = nil
 	for k, s := range a.open {
 		if closed(s) {
-			batch = append(batch, s.reading)
+			batch = append(batch, closedSession{s.id, s.reading})
 			delete(a.open, k)
 		}
 	}
@@ -166,11 +287,31 @@ func (a *Aggregator) flush(final bool, closed func(*session) bool) error {
 
 	// Queue outside mu: a slow queue must not block Store on every antenna.
 	var errs []error
-	var failed []models.Reading
-	for _, s := range batch {
+	var failed []closedSession
+	if a.journal != nil {
+		// One transaction queues the batch and forgets its journal rows.
+		if len(batch) > 0 {
+			ids := make([]int64, len(batch))
+			rs := make([]models.Reading, len(batch))
+			for i, c := range batch {
+				ids[i], rs[i] = c.id, c.reading
+			}
+			if err := a.journal.CloseSessions(ids, rs); err != nil {
+				errs = append(errs, err)
+				failed = batch
+			} else {
+				for _, s := range rs {
+					logx.Infof("[Sessions] closed EPC=%s antenna=%s reads=%d RSSI=%d", s.EPC, s.AntennaID, s.ReadCount, s.RSSI)
+				}
+			}
+		}
+		batch = nil
+	}
+	for _, c := range batch {
+		s := c.reading
 		if err := a.next.Store(s); err != nil {
 			errs = append(errs, err)
-			failed = append(failed, s)
+			failed = append(failed, c)
 			continue
 		}
 		logx.Infof("[Sessions] closed EPC=%s antenna=%s reads=%d RSSI=%d", s.EPC, s.AntennaID, s.ReadCount, s.RSSI)
@@ -186,10 +327,12 @@ func (a *Aggregator) flush(final bool, closed func(*session) bool) error {
 	return errors.Join(errs...)
 }
 
-// Run closes idle sessions every tick until ctx ends.
+// Run closes idle sessions every tick, and journals changed open sessions
+// every CheckpointInterval, until ctx ends.
 func (a *Aggregator) Run(ctx context.Context, tick time.Duration) {
 	t := time.NewTicker(tick)
 	defer t.Stop()
+	var lastCheckpoint time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -197,6 +340,15 @@ func (a *Aggregator) Run(ctx context.Context, tick time.Duration) {
 		case now := <-t.C:
 			if err := a.FlushIdle(now); err != nil {
 				log.Printf("[Sessions] failed to queue closed sessions: %v", err)
+			}
+			if now.Sub(lastCheckpoint) >= CheckpointInterval {
+				// Advance only on success: a failed checkpoint is retried on the
+				// next tick instead of one full interval later.
+				if err := a.Checkpoint(); err != nil {
+					log.Printf("[Sessions] failed to checkpoint open sessions: %v", err)
+				} else {
+					lastCheckpoint = now
+				}
 			}
 		}
 	}
@@ -206,9 +358,28 @@ func (a *Aggregator) Run(ctx context.Context, tick time.Duration) {
 // queue), queues every session after any in-flight tick, and always flushes
 // the queue's write buffer, so a following Close persists what was queued.
 // Call it after the antennas stopped and before closing the queue.
+// shutdownFlushAttempts bounds the final FlushAll tries; a transient
+// failure (e.g. a lock beyond busy_timeout) is retried after
+// shutdownRetryBackoff, like the async writer (issue #156, S5).
+const shutdownFlushAttempts = 3
+
+var shutdownRetryBackoff = 100 * time.Millisecond
+
 func ShutdownQueue(a *Aggregator, queue Flusher) error {
 	a.mu.Lock()
 	a.stopped = true
 	a.mu.Unlock()
-	return errors.Join(a.FlushAll(), queue.Flush())
+	var errs []error
+	for i := 0; i < shutdownFlushAttempts; i++ {
+		if i > 0 {
+			time.Sleep(shutdownRetryBackoff)
+		}
+		err := a.FlushAll()
+		if err == nil {
+			errs = nil
+			break
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(append(errs, queue.Flush())...)
 }
