@@ -16,20 +16,20 @@ import (
 // checkpointed read and removes it.
 
 // migrateOpenSessionsTable creates the open session journal. It is additive.
-// A session is keyed by (gateway, antenna, EPC, first read): a closed session
-// still waiting to be queued and the next open session of the same tag can
-// coexist.
+// A session is keyed by the aggregator's session id, unique per session: a
+// closed session still waiting to be queued and the next open session of the
+// same tag never share a row, even with the same first read time.
 func migrateOpenSessionsTable(db *sql.DB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS open_sessions (
+			session_id INTEGER PRIMARY KEY,
 			gateway_id TEXT NOT NULL,
 			antenna_id TEXT NOT NULL,
 			epc TEXT NOT NULL,
 			first_ns INTEGER NOT NULL,
 			last_ns INTEGER NOT NULL,
 			read_count INTEGER NOT NULL,
-			rssi INTEGER NOT NULL,
-			PRIMARY KEY (gateway_id, antenna_id, epc, first_ns)
+			rssi INTEGER NOT NULL
 		)
 	`)
 	if err != nil {
@@ -38,9 +38,12 @@ func migrateOpenSessionsTable(db *sql.DB) error {
 	return nil
 }
 
-// OpenSessions inserts or updates the journal rows of open sessions, in one
-// transaction.
-func (c *SQLite) OpenSessions(rs []models.Reading) error {
+// OpenSessions inserts or updates the journal rows of open sessions (ids[i]
+// is the session id of rs[i]), in one transaction.
+func (c *SQLite) OpenSessions(ids []int64, rs []models.Reading) error {
+	if len(ids) != len(rs) {
+		return fmt.Errorf("open sessions: %d ids for %d sessions", len(ids), len(rs))
+	}
 	if len(rs) == 0 {
 		return nil
 	}
@@ -50,31 +53,34 @@ func (c *SQLite) OpenSessions(rs []models.Reading) error {
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`
-		INSERT INTO open_sessions (gateway_id, antenna_id, epc, first_ns, last_ns, read_count, rssi)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (gateway_id, antenna_id, epc, first_ns)
+		INSERT INTO open_sessions (session_id, gateway_id, antenna_id, epc, first_ns, last_ns, read_count, rssi)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (session_id)
 		DO UPDATE SET last_ns = excluded.last_ns, read_count = excluded.read_count, rssi = excluded.rssi
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare statement: %w", err)
 	}
 	defer stmt.Close()
-	for _, r := range rs {
+	for i, r := range rs {
 		last := r.LastSeen
 		if last.IsZero() {
 			last = r.Timestamp
 		}
-		if _, err := stmt.Exec(r.GatewayID, r.AntennaID, r.EPC, r.Timestamp.UnixNano(), last.UnixNano(), r.ReadCount, r.RSSI); err != nil {
+		if _, err := stmt.Exec(ids[i], r.GatewayID, r.AntennaID, r.EPC, r.Timestamp.UnixNano(), last.UnixNano(), r.ReadCount, r.RSSI); err != nil {
 			return fmt.Errorf("failed to journal open session: %w", err)
 		}
 	}
 	return tx.Commit()
 }
 
-// CloseSessions queues closed sessions and removes their journal rows in one
-// transaction, so a crash can neither lose nor duplicate them. It writes
-// directly, not through the async buffer.
-func (c *SQLite) CloseSessions(rs []models.Reading) error {
+// CloseSessions queues closed sessions and removes their journal rows (ids[i]
+// is the session id of rs[i]) in one transaction, so a crash can neither lose
+// nor duplicate them. It writes directly, not through the async buffer.
+func (c *SQLite) CloseSessions(ids []int64, rs []models.Reading) error {
+	if len(ids) != len(rs) {
+		return fmt.Errorf("close sessions: %d ids for %d sessions", len(ids), len(rs))
+	}
 	if len(rs) == 0 {
 		return nil
 	}
@@ -86,13 +92,13 @@ func (c *SQLite) CloseSessions(rs []models.Reading) error {
 	if err := queueSessions(tx, rs); err != nil {
 		return err
 	}
-	del, err := tx.Prepare(`DELETE FROM open_sessions WHERE gateway_id = ? AND antenna_id = ? AND epc = ? AND first_ns = ?`)
+	del, err := tx.Prepare(`DELETE FROM open_sessions WHERE session_id = ?`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare statement: %w", err)
 	}
 	defer del.Close()
-	for _, r := range rs {
-		if _, err := del.Exec(r.GatewayID, r.AntennaID, r.EPC, r.Timestamp.UnixNano()); err != nil {
+	for _, id := range ids {
+		if _, err := del.Exec(id); err != nil {
 			return fmt.Errorf("failed to remove open session: %w", err)
 		}
 	}
@@ -108,7 +114,7 @@ func (c *SQLite) RecoverOpenSessions() (int, error) {
 		return 0, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT gateway_id, antenna_id, epc, first_ns, last_ns, read_count, rssi FROM open_sessions ORDER BY first_ns`)
+	rows, err := tx.Query(`SELECT gateway_id, antenna_id, epc, first_ns, last_ns, read_count, rssi FROM open_sessions ORDER BY first_ns, session_id`)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read open sessions: %w", err)
 	}

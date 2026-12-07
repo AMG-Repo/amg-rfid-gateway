@@ -86,7 +86,10 @@ func sqliteDSN(dbPath string) string {
 	if dbPath == ":memory:" || strings.HasPrefix(dbPath, "file:") {
 		return dbPath
 	}
-	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)", dbPath, sqliteBusyTimeoutMs)
+	// synchronous(FULL) on every pooled connection: each commit is synced to
+	// storage, so queued readings and open-session journal rows survive a
+	// power cut (issue #156). The pragma is per connection, hence the DSN.
+	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)&_pragma=synchronous(FULL)", dbPath, sqliteBusyTimeoutMs)
 }
 
 // NewSQLite creates a new SQLite cache instance.
@@ -109,7 +112,7 @@ func NewSQLite(dbPath string) (*SQLite, error) {
 	// Configure SQLite for performance
 	if _, err := db.Exec(`
 		PRAGMA journal_mode = WAL;
-		PRAGMA synchronous = NORMAL;
+		PRAGMA synchronous = FULL;
 		PRAGMA cache_size = -64000;
 		PRAGMA temp_store = MEMORY;
 	`); err != nil {

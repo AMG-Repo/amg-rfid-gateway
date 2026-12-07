@@ -34,10 +34,10 @@ func TestOpenSessions_RecoveredAfterRestartWithLastCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := time.Date(2026, 12, 7, 17, 0, 0, 0, time.UTC)
-	if err := c.OpenSessions([]models.Reading{openSession("E1", first, first, 1, -70)}); err != nil {
+	if err := c.OpenSessions([]int64{1}, []models.Reading{openSession("E1", first, first, 1, -70)}); err != nil {
 		t.Fatalf("OpenSessions(open): %v", err)
 	}
-	if err := c.OpenSessions([]models.Reading{openSession("E1", first, first.Add(4*time.Second), 9, -55)}); err != nil {
+	if err := c.OpenSessions([]int64{1}, []models.Reading{openSession("E1", first, first.Add(4*time.Second), 9, -55)}); err != nil {
 		t.Fatalf("OpenSessions(checkpoint): %v", err)
 	}
 
@@ -77,11 +77,11 @@ func TestCloseSessions_QueuesAndRemovesOpenRow(t *testing.T) {
 	first := time.Date(2026, 12, 7, 17, 0, 0, 0, time.UTC)
 	open := openSession("E1", first, first, 1, -70)
 	other := openSession("E2", first, first, 1, -60)
-	if err := c.OpenSessions([]models.Reading{open, other}); err != nil {
+	if err := c.OpenSessions([]int64{1, 2}, []models.Reading{open, other}); err != nil {
 		t.Fatal(err)
 	}
 	closed := openSession("E1", first, first.Add(2*time.Second), 4, -61)
-	if err := c.CloseSessions([]models.Reading{closed}); err != nil {
+	if err := c.CloseSessions([]int64{1}, []models.Reading{closed}); err != nil {
 		t.Fatalf("CloseSessions: %v", err)
 	}
 	if got, _ := c.GetUnsynced(10); len(got) != 1 || got[0].EPC != "E1" || got[0].ReadCount != 4 {
@@ -111,5 +111,57 @@ func TestRecoverOpenSessions_EmptyIsNoop(t *testing.T) {
 	}
 	if got, _ := c.GetUnsynced(10); len(got) != 0 {
 		t.Fatalf("GetUnsynced = %+v; want none", got)
+	}
+}
+
+// Two sessions of the same tag with the same first read time (wall clock
+// stepped back) keep separate rows: closing the older one must not delete the
+// newer one's row.
+func TestCloseSessions_SameFirstReadDifferentSessionsKeepSeparateRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache.db")
+	c, err := NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, 12, 7, 17, 0, 0, 0, time.UTC)
+	older := openSession("E1", first, first.Add(time.Second), 3, -60)
+	newer := openSession("E1", first, first, 1, -58)
+	if err := c.OpenSessions([]int64{1, 2}, []models.Reading{older, newer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseSessions([]int64{1}, []models.Reading{older}); err != nil {
+		t.Fatal(err)
+	}
+
+	c = reopen(t, c, path)
+	n, err := c.RecoverOpenSessions()
+	if err != nil || n != 1 {
+		t.Fatalf("RecoverOpenSessions = %d, %v; want 1 (the newer session)", n, err)
+	}
+	got, _ := c.GetUnsynced(10)
+	if len(got) != 2 {
+		t.Fatalf("GetUnsynced = %+v; want the closed older session and the recovered newer one", got)
+	}
+}
+
+// Mismatched ids and sessions are rejected without writing anything.
+func TestOpenAndCloseSessions_RejectMismatchedIDs(t *testing.T) {
+	c, err := NewSQLite(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	r := openSession("E1", time.Now(), time.Now(), 1, -60)
+	if err := c.OpenSessions([]int64{1, 2}, []models.Reading{r}); err == nil {
+		t.Error("OpenSessions with 2 ids for 1 session = nil; want error")
+	}
+	if err := c.CloseSessions(nil, []models.Reading{r}); err == nil {
+		t.Error("CloseSessions with 0 ids for 1 session = nil; want error")
+	}
+	if got, _ := c.GetUnsynced(10); len(got) != 0 {
+		t.Errorf("GetUnsynced = %+v; want nothing queued", got)
+	}
+	if n, _ := c.RecoverOpenSessions(); n != 0 {
+		t.Errorf("RecoverOpenSessions = %d; want 0", n)
 	}
 }

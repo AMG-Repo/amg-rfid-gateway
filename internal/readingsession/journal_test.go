@@ -18,14 +18,20 @@ type fakeJournal struct {
 	closeErr error
 }
 
-func (j *fakeJournal) OpenSessions(rs []models.Reading) error {
+func (j *fakeJournal) OpenSessions(ids []int64, rs []models.Reading) error {
+	if len(ids) != len(rs) {
+		panic("ids/sessions mismatch")
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.opened = append(j.opened, append([]models.Reading(nil), rs...))
 	return nil
 }
 
-func (j *fakeJournal) CloseSessions(rs []models.Reading) error {
+func (j *fakeJournal) CloseSessions(ids []int64, rs []models.Reading) error {
+	if len(ids) != len(rs) {
+		panic("ids/sessions mismatch")
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.closeErr != nil {
