@@ -258,7 +258,7 @@ func (m antennaEditorModel) commitForm() antennaEditorModel {
 	}
 	for i, existing := range m.draft {
 		if i != m.editingIdx && existing.ID == ant.ID {
-			m.err = fmt.Sprintf("duplicate antenna id %q", ant.ID)
+			m.err = fmt.Sprintf("id de antena duplicado %q", ant.ID)
 			return m
 		}
 	}
@@ -281,11 +281,11 @@ func (f antennaForm) toAntennaConfig() (config.AntennaConfig, error) {
 	zone := strings.TrimSpace(f.zone)
 	port, err := strconv.Atoi(strings.TrimSpace(f.port))
 	if err != nil {
-		return config.AntennaConfig{}, errors.New("antenna port must be a number")
+		return config.AntennaConfig{}, errors.New("el puerto de la antena debe ser un número")
 	}
 	ant := config.AntennaConfig{ID: id, IP: ip, Port: port, Enabled: f.enabled, Zone: zone, Protocol: effectiveAntennaProtocol(f.protocol)}
 	if !config.IsSupportedAntennaProtocol(ant.Protocol) {
-		return config.AntennaConfig{}, errors.New("antenna protocol must be: generic, zebra, chainway")
+		return config.AntennaConfig{}, errors.New("el protocolo de la antena debe ser: generic, zebra, chainway")
 	}
 	if ant.Protocol == config.ProtocolChainway {
 		for i, location := range f.locations {
@@ -427,12 +427,11 @@ type SettingsScreenModel struct {
 
 	// Styles
 	styles *SettingsScreenStyles
+	theme  Theme
 }
 
-// SettingsScreenStyles holds styles for the settings screen.
+// SettingsScreenStyles holds the Nox styles for the settings screen.
 type SettingsScreenStyles struct {
-	Title      lipgloss.Style
-	Subtitle   lipgloss.Style
 	FieldLabel lipgloss.Style
 	FieldValue lipgloss.Style
 	FieldEdit  lipgloss.Style
@@ -443,48 +442,19 @@ type SettingsScreenStyles struct {
 	Changed    lipgloss.Style
 }
 
-// NewSettingsScreenStyles creates default styles.
+// NewSettingsScreenStyles creates the Nox styles. No widths or margins: rows
+// are laid out and truncated by View so nothing wraps.
 func NewSettingsScreenStyles() *SettingsScreenStyles {
+	t := NoxTheme()
 	return &SettingsScreenStyles{
-		Title: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")).
-			MarginLeft(2).
-			MarginBottom(1),
-		Subtitle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#B8B8B8")).
-			MarginLeft(2).
-			MarginBottom(2),
-		FieldLabel: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#B8B8B8")).
-			MarginLeft(4).
-			Width(28),
-		FieldValue: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Width(40),
-		FieldEdit: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Background(lipgloss.Color("#2A2A2A")).
-			Width(40),
-		FieldError: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF4672")).
-			MarginLeft(4),
-		Selected: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")).
-			MarginLeft(4),
-		Help: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")).
-			MarginTop(2).
-			MarginLeft(2),
-		Confirm: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#F9D71C")).
-			MarginLeft(2).
-			MarginTop(1),
-		Changed: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F9D71C")),
+		FieldLabel: t.Dim,
+		FieldValue: t.Text,
+		FieldEdit:  t.Base.Background(ColorBgSecondary).Foreground(ColorTextPrimary),
+		FieldError: t.Error,
+		Selected:   t.Base.Foreground(ColorRing).Bold(true),
+		Help:       t.Dim,
+		Confirm:    t.Warning.Bold(true),
+		Changed:    t.Warning,
 	}
 }
 
@@ -501,7 +471,7 @@ func NewSettingsScreen(cfg *config.GatewayConfig) SettingsScreenModel {
 	queueCap := "10000"
 	if cfg.MaxPendingConfirmations != nil {
 		if *cfg.MaxPendingConfirmations == 0 {
-			queueCap = "0 (unlimited)"
+			queueCap = "0 (sin límite)"
 		} else {
 			queueCap = strconv.Itoa(*cfg.MaxPendingConfirmations)
 		}
@@ -510,7 +480,7 @@ func NewSettingsScreen(cfg *config.GatewayConfig) SettingsScreenModel {
 	warningThreshold := "1000"
 	if cfg.PendingWarningThreshold != nil {
 		if *cfg.PendingWarningThreshold == 0 {
-			warningThreshold = "0 (never)"
+			warningThreshold = "0 (nunca)"
 		} else {
 			warningThreshold = strconv.Itoa(*cfg.PendingWarningThreshold)
 		}
@@ -532,19 +502,20 @@ func NewSettingsScreen(cfg *config.GatewayConfig) SettingsScreenModel {
 		editing:       false,
 		antennaEditor: newAntennaEditorModel(cfg.Antennas),
 		styles:        NewSettingsScreenStyles(),
+		theme:         NoxTheme(),
 	}
 }
 
 func settingsFieldsAndValues(cfg *config.GatewayConfig, queueCap, warningThreshold, webAccessMode string) ([]settingsField, []string) {
 	fields := []settingsField{
 		{label: "Gateway ID", key: "gateway_id", required: true, validator: validateNotEmpty},
-		{label: "Company ID", key: "company_id", required: false, validator: nil},
-		{label: "Cloud URL", key: "cloud_url", required: true, validator: validateWSSURL},
-		{label: "Web UI Access", key: "web_access_mode", required: true, validator: validateWebAccessMode},
-		{label: "Web UI Token", key: "web_auth_token", required: false, validator: nil},
-		{label: "Log Level", key: "log_level", required: false, validator: validateLogLevel},
-		{label: "Queue Cap", key: "queue_cap", required: false, validator: validateQueueCap},
-		{label: "Warning Threshold", key: "warning_threshold", required: false, validator: validateQueueCap},
+		{label: "ID de empresa", key: "company_id", required: false, validator: nil},
+		{label: "URL del VPS", key: "cloud_url", required: true, validator: validateWSSURL},
+		{label: "Acceso panel web", key: "web_access_mode", required: true, validator: validateWebAccessMode},
+		{label: "Token panel web", key: "web_auth_token", required: false, validator: nil},
+		{label: "Nivel de log", key: "log_level", required: false, validator: validateLogLevel},
+		{label: "Límite de cola", key: "queue_cap", required: false, validator: validateQueueCap},
+		{label: "Umbral de aviso", key: "warning_threshold", required: false, validator: validateQueueCap},
 	}
 
 	values := []string{
@@ -560,7 +531,7 @@ func settingsFieldsAndValues(cfg *config.GatewayConfig, queueCap, warningThresho
 
 	for _, ant := range cfg.Antennas {
 		fields = append(fields, settingsField{
-			label:     fmt.Sprintf("Antenna %s Protocol", ant.ID),
+			label:     "Protocolo antena " + ant.ID,
 			key:       antennaProtocolFieldKey(ant.ID),
 			required:  true,
 			validator: validateAntennaProtocol,
@@ -790,6 +761,19 @@ func (m SettingsScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// CapturesKey reports whether Settings must receive msg instead of the shell:
+// while a field or antenna form is being edited, a prompt is open, or ←/→
+// cycle the protocol of the selected antenna field.
+func (m SettingsScreenModel) CapturesKey(msg tea.KeyMsg) bool {
+	if m.editing || m.promptMode != settingsPromptNone || m.antennaEditor.mode != antennaEditorModeList {
+		return true
+	}
+	if msg.Type == tea.KeyLeft || msg.Type == tea.KeyRight {
+		return m.isAntennaProtocolField()
+	}
+	return false
+}
+
 func (m SettingsScreenModel) shouldRouteToAntennaEditor(msg tea.KeyMsg) bool {
 	if m.antennaEditor.mode != antennaEditorModeList {
 		return true
@@ -808,114 +792,148 @@ func (m SettingsScreenModel) shouldRouteToAntennaEditor(msg tea.KeyMsg) bool {
 	return false
 }
 
-// View renders the screen.
+// settingsGroup returns the box title a field is grouped under.
+func settingsGroup(key string) string {
+	switch {
+	case key == "gateway_id" || key == "company_id":
+		return "Gateway"
+	case key == "cloud_url":
+		return "VPS"
+	case key == "web_access_mode" || key == "web_auth_token":
+		return "Panel web"
+	case strings.HasPrefix(key, "antenna_protocol:"):
+		return "Protocolos"
+	default:
+		return "Registro y cola"
+	}
+}
+
+// settingsLabelWidth is the label column inside a settings box.
+const settingsLabelWidth = 24
+
+// View renders the screen as bordered boxes. Every line fits the width set by
+// SetSize (long values end in "…"); the shell clips the height around the
+// first "▸", which is always the active cursor.
 func (m SettingsScreenModel) View() string {
+	width, _ := bodySize(m.width, m.height)
 	if m.promptMode == settingsPromptSaveConfirm {
 		return m.renderConfirmDialog()
 	}
 	if m.promptMode == settingsPromptUnsavedExit {
 		return m.renderUnsavedExitDialog()
 	}
+	t := m.theme
+	fieldCursor := m.antennaEditor.mode == antennaEditorModeList
 
-	// Build title
-	title := m.styles.Title.Render("Settings")
-	subtitle := m.styles.Subtitle.Render("Configure gateway settings")
-
-	// Build fields
-	var fields string
+	out := []string{t.Heading.Render("Configuración") + t.Dim.Render(" · cambios marcados con •")}
+	var group string
+	var rows []string
+	flush := func() {
+		if group != "" {
+			out = append(out, Box(t, group, t.Heading, ColorBorderCtl, rows, width)...)
+		}
+		rows = nil
+	}
 	for i, field := range m.fields {
+		if g := settingsGroup(field.key); g != group {
+			flush()
+			group = g
+		}
 		isSelected := i == m.cursor
 		isChanged := m.values[i] != m.getOriginalValue(i)
 
-		label := m.styles.FieldLabel.Render(field.label + ":")
-
 		var value string
-		if m.editing && isSelected {
-			// Show edit buffer with cursor
+		switch {
+		case m.editing && isSelected:
 			value = m.styles.FieldEdit.Render(m.editBuffer + "█")
-		} else if isChanged {
-			// Highlight changed values
-			value = m.styles.Changed.Render(m.values[i])
-		} else {
+		case isChanged:
+			value = m.styles.Changed.Render(m.values[i] + " •")
+		default:
 			value = m.styles.FieldValue.Render(m.values[i])
 		}
 
-		cursor := "  "
-		if isSelected && !m.editing {
-			cursor = "▸ "
+		cursor := t.Base.Render("  ")
+		label := m.styles.FieldLabel.Render(field.label)
+		if isSelected && fieldCursor {
+			cursor = m.styles.Selected.Render("▸ ")
+			label = m.styles.Selected.Render(field.label)
 		}
+		rows = append(rows, cursor+PadRight(t, label, settingsLabelWidth)+value)
 
-		fields += cursor + label + " " + value + "\n"
-
-		// Show validation error for current field
 		if isSelected && m.editing && m.editError != "" {
-			fields += m.styles.FieldError.Render("  "+m.editError) + "\n"
+			rows = append(rows, t.Base.Render("  ")+m.styles.FieldError.Render("✕ "+m.editError))
 		}
 	}
+	flush()
 
-	antennaSection := m.renderAntennaEditor()
+	out = append(out, Box(t, "Editor de antenas", t.Heading, ColorBorderCtl, m.renderAntennaEditor(), width)...)
 
-	saveError := ""
 	if m.saveError != "" {
-		saveError = "\n" + m.styles.FieldError.Render("Save failed: "+m.saveError) + "\n"
+		out = append(out, m.styles.FieldError.Render("✕ Error al guardar: "+m.saveError))
 	}
-
-	// Build help
-	help := m.styles.Help.Render(m.renderHelp())
-
-	// Combine all
-	return title + "\n" + subtitle + "\n" + fields + antennaSection + saveError + "\n" + help
+	out = append(out, m.styles.Help.Render(m.renderHelp()))
+	return fitLines(out, width, 0)
 }
 
-func (m SettingsScreenModel) renderAntennaEditor() string {
-	section := "\n" + m.styles.Subtitle.Render("Antenna Editor") + "\n"
+// renderAntennaEditor returns the rows of the "Editor de antenas" box.
+func (m SettingsScreenModel) renderAntennaEditor() []string {
+	t := m.theme
+	var rows []string
+	add := func(row string) { rows = append(rows, strings.TrimSuffix(row, "\n")) }
 	switch m.antennaEditor.mode {
 	case antennaEditorModeForm:
 		form := m.antennaEditor.form
-		status := "Editing new antenna"
+		status := "Nueva antena"
 		if m.antennaEditor.editingIdx >= 0 {
 			statusID := form.id
 			if statusID == "" && m.antennaEditor.editingIdx < len(m.antennaEditor.draft) {
 				statusID = m.antennaEditor.draft[m.antennaEditor.editingIdx].ID
 			}
-			status = fmt.Sprintf("Editing antenna %s", statusID)
+			status = "Editando antena " + statusID
 		}
-		section += "  " + status + "\n"
-		section += m.renderAntennaFormField(antennaFormFieldID, "ID", form.id)
-		section += m.renderAntennaFormField(antennaFormFieldIP, "IP", form.ip)
-		section += m.renderAntennaFormField(antennaFormFieldPort, "Port", form.port)
-		section += m.renderAntennaFormField(antennaFormFieldEnabled, "Enabled", strconv.FormatBool(form.enabled))
-		section += m.renderAntennaFormField(antennaFormFieldZone, "Zone", form.zone)
-		section += m.renderAntennaFormField(antennaFormFieldProtocol, "Protocol", string(effectiveAntennaProtocol(form.protocol)))
+		add(t.Heading.Render(status))
+		add(m.renderAntennaFormField(antennaFormFieldID, "ID", form.id))
+		add(m.renderAntennaFormField(antennaFormFieldIP, "IP", form.ip))
+		add(m.renderAntennaFormField(antennaFormFieldPort, "Puerto", form.port))
+		add(m.renderAntennaFormField(antennaFormFieldEnabled, "Habilitada", yesNo(form.enabled)))
+		add(m.renderAntennaFormField(antennaFormFieldZone, "Zona", form.zone))
+		add(m.renderAntennaFormField(antennaFormFieldProtocol, "Protocolo", string(effectiveAntennaProtocol(form.protocol))))
 		if form.protocol == config.ProtocolChainway {
 			for i, location := range form.locations {
-				section += m.renderAntennaFormField(antennaFormFieldPort1Location+antennaFormField(i), fmt.Sprintf("Port %d location", i+config.MinPortLocation), location)
+				add(m.renderAntennaFormField(antennaFormFieldPort1Location+antennaFormField(i), fmt.Sprintf("Ubicación puerto %d", i+config.MinPortLocation), location))
 			}
 		}
 		if m.antennaEditor.err != "" {
-			section += m.styles.FieldError.Render("  "+m.antennaEditor.err) + "\n"
+			add(m.styles.FieldError.Render("✕ " + m.antennaEditor.err))
 		}
 	case antennaEditorModeDeleteConfirm:
 		if len(m.antennaEditor.draft) > 0 {
-			section += m.styles.Confirm.Render(fmt.Sprintf("Delete antenna %s? (y/n)", m.antennaEditor.draft[m.antennaEditor.cursor].ID)) + "\n"
+			add(m.styles.Confirm.Render(fmt.Sprintf("▸ ¿Eliminar antena %s? (y/n)", m.antennaEditor.draft[m.antennaEditor.cursor].ID)))
 		}
 	default:
 		if len(m.antennaEditor.draft) == 0 {
-			section += "  No antennas configured\n"
+			add(t.Dim.Render("Sin antenas configuradas"))
 		}
 		for i, ant := range m.antennaEditor.draft {
-			status := "disabled"
+			status := "deshabilitada"
 			if ant.Enabled {
-				status = "enabled"
+				status = "habilitada"
 			}
 			cursor := "  "
 			if i == m.antennaEditor.cursor {
 				cursor = "▸ "
 			}
-			section += cursor + fmt.Sprintf("%s %s:%d (%s) Zone: %s Protocol: %s\n", ant.ID, ant.IP, ant.Port, status, ant.Zone, effectiveAntennaProtocol(ant.Protocol))
+			add(t.Text.Render(cursor + fmt.Sprintf("%s %s:%d (%s) Zona: %s Protocolo: %s", ant.ID, ant.IP, ant.Port, status, ant.Zone, effectiveAntennaProtocol(ant.Protocol))))
 		}
 	}
-	return section
+	return rows
+}
+
+func yesNo(v bool) string {
+	if v {
+		return "sí"
+	}
+	return "no"
 }
 
 func (m SettingsScreenModel) renderAntennaFormField(field antennaFormField, label string, value string) string {
@@ -925,24 +943,25 @@ func (m SettingsScreenModel) renderAntennaFormField(field antennaFormField, labe
 	return "  " + fmt.Sprintf("%s: %s\n", label, value)
 }
 
-// renderHelp returns the help text based on current state.
+// renderHelp returns the help text based on current state. Keys never change;
+// only the words describing them are localized.
 func (m SettingsScreenModel) renderHelp() string {
 	if m.antennaEditor.mode == antennaEditorModeForm {
-		return "↑/k previous • ↓/j next • type edit • ←/→ cycle protocol • space toggle/cycle • enter save • esc cancel"
+		return "↑/k ↓/j campo  ←/→ protocolo  espacio alterna  enter guardar  esc cancelar"
 	}
 	if m.antennaEditor.mode == antennaEditorModeDeleteConfirm {
-		return "y confirm • n/esc cancel"
+		return "y confirmar  n/esc cancelar"
 	}
 	if len(m.antennaEditor.draft) == 0 {
-		return "a add antenna • Esc back"
+		return "a agregar antena  esc volver"
 	}
 	if m.editing {
-		return "enter save • esc cancel • type to edit"
+		return "enter guardar  esc cancelar  escribí para editar"
 	}
 	if m.isAntennaProtocolField() {
-		return "↑/k up • ↓/j down • a add antenna • e/enter edit • d delete • Esc back"
+		return "↑/k subir  ↓/j bajar  a agregar antena  e/enter editar  d eliminar  esc volver"
 	}
-	return "↑/k up • ↓/j down • tab/shift+tab navigate • enter edit • s save • esc back"
+	return "↑/k subir  ↓/j bajar  tab/shift+tab navegar  enter editar  s guardar  esc volver"
 }
 
 func (m SettingsScreenModel) isAntennaProtocolField() bool {
@@ -1012,17 +1031,37 @@ func (m *SettingsScreenModel) syncProtocolFieldsFromDraft() {
 
 // renderConfirmDialog renders the save confirmation dialog.
 func (m SettingsScreenModel) renderConfirmDialog() string {
-	content := m.styles.Confirm.Render("Save changes? (y/n)")
-	return lipgloss.Place(m.width, m.height,
-		lipgloss.Center, lipgloss.Center,
-		content)
+	t := m.theme
+	return m.renderDialog("Guardar", []string{
+		m.styles.Confirm.Render("¿Guardar cambios? (y/n)"),
+		t.Key.Render("y") + t.Dim.Render(" guardar · ") + t.Key.Render("n/esc") + t.Dim.Render(" cancelar"),
+	})
 }
 
 func (m SettingsScreenModel) renderUnsavedExitDialog() string {
-	content := m.styles.Confirm.Render("Unsaved changes. Save and leave? (y save / d discard / n stay)")
-	return lipgloss.Place(m.width, m.height,
-		lipgloss.Center, lipgloss.Center,
-		content)
+	t := m.theme
+	return m.renderDialog("Cambios sin guardar", []string{
+		m.styles.Confirm.Render("Cambios sin guardar. ¿Guardar y salir?"),
+		t.Key.Render("y") + t.Dim.Render(" guardar · ") + t.Key.Render("d") + t.Dim.Render(" descartar · ") +
+			t.Key.Render("n") + t.Dim.Render(" quedarse"),
+	})
+}
+
+// renderDialog centers a warning-bordered box in the body rectangle.
+func (m SettingsScreenModel) renderDialog(title string, lines []string) string {
+	t := m.theme
+	width, height := bodySize(m.width, m.height)
+	boxW := min(width, 50)
+	box := Box(t, title, t.Heading, ColorWarning, lines, boxW)
+	pad := t.Base.Render(strings.Repeat(" ", (width-boxW)/2))
+	var out []string
+	for range max(0, (height-len(box))/2) {
+		out = append(out, "")
+	}
+	for _, l := range box {
+		out = append(out, pad+l)
+	}
+	return fitLines(out, width, height)
 }
 
 // validateCurrentField validates the current edit buffer.
@@ -1035,7 +1074,7 @@ func (m SettingsScreenModel) validateCurrentField() error {
 
 	// Check required
 	if field.required && strings.TrimSpace(m.editBuffer) == "" {
-		return errors.New("cannot be empty")
+		return errors.New("no puede estar vacío")
 	}
 
 	// Run custom validator if present
@@ -1159,7 +1198,7 @@ func (m *SettingsScreenModel) SetConfig(cfg *config.GatewayConfig) {
 	queueCap := "10000"
 	if cfg.MaxPendingConfirmations != nil {
 		if *cfg.MaxPendingConfirmations == 0 {
-			queueCap = "0 (unlimited)"
+			queueCap = "0 (sin límite)"
 		} else {
 			queueCap = strconv.Itoa(*cfg.MaxPendingConfirmations)
 		}
@@ -1168,7 +1207,7 @@ func (m *SettingsScreenModel) SetConfig(cfg *config.GatewayConfig) {
 	warningThreshold := "1000"
 	if cfg.PendingWarningThreshold != nil {
 		if *cfg.PendingWarningThreshold == 0 {
-			warningThreshold = "0 (never)"
+			warningThreshold = "0 (nunca)"
 		} else {
 			warningThreshold = strconv.Itoa(*cfg.PendingWarningThreshold)
 		}
@@ -1211,7 +1250,7 @@ func (m *SettingsScreenModel) SetSize(width, height int) {
 
 func validateNotEmpty(value string) error {
 	if strings.TrimSpace(value) == "" {
-		return errors.New("cannot be empty")
+		return errors.New("no puede estar vacío")
 	}
 	return nil
 }
@@ -1219,10 +1258,10 @@ func validateNotEmpty(value string) error {
 func validateWSSURL(value string) error {
 	u, err := url.Parse(value)
 	if err != nil {
-		return errors.New("invalid URL")
+		return errors.New("URL inválida")
 	}
 	if u.Scheme != "wss" {
-		return errors.New("must use wss:// scheme")
+		return errors.New("debe usar el esquema wss://")
 	}
 	return nil
 }
@@ -1235,7 +1274,7 @@ func validateLogLevel(value string) error {
 			return nil
 		}
 	}
-	return errors.New("must be: debug, info, warn, error")
+	return errors.New("debe ser: debug, info, warn, error")
 }
 
 func validateWebAccessMode(value string) error {
@@ -1243,19 +1282,20 @@ func validateWebAccessMode(value string) error {
 	if mode == "local" || mode == "lan" {
 		return nil
 	}
-	return errors.New("must be: local, lan")
+	return errors.New("debe ser: local, lan")
 }
 
 func validateQueueCap(value string) error {
 	// Handle special cases
 	value = strings.ToLower(strings.TrimSpace(value))
-	if strings.Contains(value, "unlimited") || strings.Contains(value, "never") {
+	if strings.Contains(value, "unlimited") || strings.Contains(value, "never") ||
+		strings.Contains(value, "sin límite") || strings.Contains(value, "nunca") {
 		return nil
 	}
 
 	// Try to parse as integer
 	if _, err := strconv.Atoi(value); err != nil {
-		return errors.New("must be a number")
+		return errors.New("debe ser un número")
 	}
 	return nil
 }
@@ -1265,7 +1305,7 @@ func validateAntennaProtocol(value string) error {
 	if config.IsSupportedAntennaProtocol(protocol) {
 		return nil
 	}
-	return errors.New("must be: generic, zebra, chainway")
+	return errors.New("debe ser: generic, zebra, chainway")
 }
 
 func antennaProtocolFieldKey(antennaID string) string {
@@ -1284,7 +1324,8 @@ func parseQueueCap(value string) (*int, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 
 	// Handle special cases
-	if strings.Contains(value, "unlimited") || value == "0 (never)" {
+	if strings.Contains(value, "unlimited") || value == "0 (never)" ||
+		strings.Contains(value, "sin límite") || value == "0 (nunca)" {
 		zero := 0
 		return &zero, nil
 	}

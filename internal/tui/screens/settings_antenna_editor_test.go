@@ -109,7 +109,7 @@ func TestAntennaEditorModel_FormCommitValidation(t *testing.T) {
 			start:     testEditorAntennas(),
 			form:      antennaForm{id: "dock", ip: "192.168.1.20", port: "9090", enabled: true, zone: "packing", protocol: config.ProtocolGeneric},
 			wantIDs:   []string{"dock", "exit"},
-			wantError: "duplicate",
+			wantError: "duplicad",
 		},
 		{
 			name:      "unsupported protocol is rejected",
@@ -191,11 +191,11 @@ func TestSettingsScreen_AntennaEditorViewAndHelp(t *testing.T) {
 
 	view := m.View()
 
-	assert.Contains(t, view, "Antenna Editor")
+	assert.Contains(t, view, "Editor de antenas")
 	assert.Contains(t, view, "dock")
-	assert.Contains(t, view, "a add")
-	assert.Contains(t, view, "e/enter edit")
-	assert.Contains(t, view, "d delete")
+	assert.Contains(t, view, "a agregar")
+	assert.Contains(t, view, "e/enter editar")
+	assert.Contains(t, view, "d eliminar")
 }
 
 func TestSettingsScreen_AntennaEditorFormViewShowsActiveFieldAndMode(t *testing.T) {
@@ -214,7 +214,7 @@ func TestSettingsScreen_AntennaEditorFormViewShowsActiveFieldAndMode(t *testing.
 			},
 			activeField:   "▸ ID:",
 			inactiveField: "  IP:",
-			wantStatus:    "Editing new antenna",
+			wantStatus:    "Nueva antena",
 		},
 		{
 			name: "existing antenna names edited id and highlights active ip field",
@@ -225,7 +225,7 @@ func TestSettingsScreen_AntennaEditorFormViewShowsActiveFieldAndMode(t *testing.
 			},
 			activeField:   "▸ IP:",
 			inactiveField: "  ID:",
-			wantStatus:    "Editing antenna exit",
+			wantStatus:    "Editando antena exit",
 		},
 	}
 
@@ -259,7 +259,7 @@ func TestSettingsScreen_AntennaEditorFormActiveRowUsesSettingsSelectedTreatment(
 	assert.NotContains(t, inactiveRow, "▸")
 
 	view := m.View()
-	assert.Contains(t, view, "↑/k previous • ↓/j next • type edit • ←/→ cycle protocol • space toggle/cycle • enter save • esc cancel")
+	assert.Contains(t, view, "↑/k ↓/j campo  ←/→ protocolo  espacio alterna  enter guardar  esc cancelar")
 }
 
 func TestSettingsScreen_AntennaEditorContextualHelp(t *testing.T) {
@@ -272,12 +272,12 @@ func TestSettingsScreen_AntennaEditorContextualHelp(t *testing.T) {
 		{
 			name:     "empty list shows minimal add help",
 			config:   &config.GatewayConfig{GatewayID: "gateway"},
-			wantHelp: "a add antenna • Esc back",
+			wantHelp: "a agregar antena  esc volver",
 		},
 		{
 			name:     "list shows only antenna list actions",
 			config:   &config.GatewayConfig{GatewayID: "gateway", Antennas: testEditorAntennas()},
-			wantHelp: "↑/k up • ↓/j down • a add antenna • e/enter edit • d delete • Esc back",
+			wantHelp: "↑/k subir  ↓/j bajar  a agregar antena  e/enter editar  d eliminar  esc volver",
 		},
 		{
 			name:   "delete confirmation shows only confirmation actions",
@@ -285,7 +285,7 @@ func TestSettingsScreen_AntennaEditorContextualHelp(t *testing.T) {
 			setup: func(m *SettingsScreenModel) {
 				m.antennaEditor.mode = antennaEditorModeDeleteConfirm
 			},
-			wantHelp: "y confirm • n/esc cancel",
+			wantHelp: "y confirmar  n/esc cancelar",
 		},
 		{
 			name:   "form shows focused edit actions",
@@ -293,7 +293,7 @@ func TestSettingsScreen_AntennaEditorContextualHelp(t *testing.T) {
 			setup: func(m *SettingsScreenModel) {
 				m.antennaEditor.startAdd()
 			},
-			wantHelp: "↑/k previous • ↓/j next • type edit • ←/→ cycle protocol • space toggle/cycle • enter save • esc cancel",
+			wantHelp: "↑/k ↓/j campo  ←/→ protocolo  espacio alterna  enter guardar  esc cancelar",
 		},
 	}
 
@@ -508,13 +508,13 @@ func TestSettingsScreen_AntennaEditorViewShowsPortLocationsOnlyForChainway(t *te
 	m.antennaEditor.form.locations[0] = "entrada-x"
 
 	view := m.View()
-	assert.Contains(t, view, "Port 1 location: entrada-x")
-	assert.Contains(t, view, "Port 2 location:")
-	assert.Contains(t, view, "Port 4 location:")
+	assert.Contains(t, view, "Ubicación puerto 1: entrada-x")
+	assert.Contains(t, view, "Ubicación puerto 2:")
+	assert.Contains(t, view, "Ubicación puerto 4:")
 	assert.Contains(t, view, "chainway")
 
 	m.antennaEditor.form.protocol = config.ProtocolGeneric
-	assert.NotContains(t, m.View(), "location:")
+	assert.NotContains(t, m.View(), "Ubicación puerto")
 }
 
 func TestSettingsScreen_AntennaEditorEditedChainwayAntennaReachesGetConfig(t *testing.T) {

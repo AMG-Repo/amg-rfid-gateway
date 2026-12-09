@@ -6,7 +6,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/amg-rfid/amg-rfid-gateway/internal/version"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestSplashScreen_New(t *testing.T) {
@@ -45,27 +45,6 @@ func TestSplashScreen_SetSize(t *testing.T) {
 	}
 	if m.height != 50 {
 		t.Errorf("height = %d, want 50", m.height)
-	}
-}
-
-func TestSplashScreen_View(t *testing.T) {
-	m := NewSplashScreen()
-	m.SetSize(80, 24)
-
-	view := m.View()
-
-	if view == "" {
-		t.Error("view should not be empty")
-	}
-
-	// Should contain version
-	if !strings.Contains(view, version.Version) {
-		t.Errorf("view should contain version %q", version.Version)
-	}
-
-	// Should contain status indicator
-	if !strings.Contains(view, "VPS:") {
-		t.Error("view should contain VPS status label")
 	}
 }
 
@@ -149,58 +128,6 @@ func TestSplashScreen_Reset(t *testing.T) {
 	}
 }
 
-func TestSplashScreen_SetVPSStatus(t *testing.T) {
-	m := NewSplashScreen()
-
-	// Initially disconnected
-	if m.vpsConnected {
-		t.Error("vpsConnected should be false initially")
-	}
-
-	// Set to connected
-	m.SetVPSStatus(true)
-	if !m.vpsConnected {
-		t.Error("vpsConnected should be true after SetVPSStatus(true)")
-	}
-
-	// Set to disconnected
-	m.SetVPSStatus(false)
-	if m.vpsConnected {
-		t.Error("vpsConnected should be false after SetVPSStatus(false)")
-	}
-}
-
-func TestSplashScreen_VPSStatusInView(t *testing.T) {
-	tests := []struct {
-		name       string
-		connected  bool
-		wantString string
-	}{
-		{
-			name:       "disconnected shows Disconnected",
-			connected:  false,
-			wantString: "Disconnected",
-		},
-		{
-			name:       "connected shows Connected",
-			connected:  true,
-			wantString: "Connected",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m := NewSplashScreen()
-			m.SetVPSStatus(tt.connected)
-			view := m.View()
-
-			if !strings.Contains(view, tt.wantString) {
-				t.Errorf("view should contain %q, got:\n%s", tt.wantString, view)
-			}
-		})
-	}
-}
-
 func TestSplashScreen_SplashTickMsgType(t *testing.T) {
 	// Verify that splashTickMsg implements tea.Msg
 	var _ tea.Msg = splashTickMsg{}
@@ -241,13 +168,13 @@ func TestSplashScreen_AdvanceResetsAfterCheck(t *testing.T) {
 func TestSplashScreen_TimerDuration(t *testing.T) {
 	// Verify the timer duration is approximately 2 seconds
 	start := time.Now()
-	
+
 	m := NewSplashScreen()
 	cmd := m.Init()
-	
+
 	// Get the tick message (this simulates what happens when timer fires)
 	msg := cmd()
-	
+
 	// The command should be a tick that fires after 2 seconds
 	// We can't easily test the actual timing, but we can verify it returns the right type
 	if _, ok := msg.(splashTickMsg); !ok {
@@ -255,27 +182,105 @@ func TestSplashScreen_TimerDuration(t *testing.T) {
 	}
 }
 
-func TestSplashScreen_ASCIILogo(t *testing.T) {
+func splashWith(d SplashData, w, h int) string {
 	m := NewSplashScreen()
-	view := m.View()
+	m.SetSize(w, h)
+	m.SetData(d)
+	return ansi.Strip(m.View())
+}
 
-	// The ASCII art should contain radar-style elements
-	expectedElements := []string{
-		"╭", "╮", "╰", "╯", // Rounded corners
-		"│", "─", "┼",  // Radar cross
-		"·",            // Signal dots
-		"AMG",          // Logo text
+func readyData() SplashData {
+	return SplashData{
+		Brand:        "AMG │ <◦≡])) TAGTRACE · GATEWAY",
+		Version:      "0.8.10",
+		GatewayID:    "e2e-gateway",
+		ConfigPath:   "/etc/amg-rfid-gateway/config.yaml",
+		ConfigLoaded: true,
+		Checked:      true,
+		VPS:          VPSOnline,
+		Readers:      []SplashReader{{ID: "UR4-001", State: ReaderConnected}},
 	}
+}
 
-	found := false
-	for _, elem := range expectedElements {
-		if strings.Contains(view, elem) {
-			found = true
-			break
+func TestSplashScreen_ViewShowsBrandVersionGateway(t *testing.T) {
+	view := splashWith(readyData(), 80, 24)
+	for _, want := range []string{"AMG │ <◦≡])) TAGTRACE · GATEWAY", "v0.8.10", "e2e-gateway", "AMG  │", "Configuración", "/etc/amg-rfid-gateway/config.yaml", "✓"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q:\n%s", want, view)
 		}
 	}
-
-	if !found {
-		t.Error("view should contain ASCII art elements (box drawing, chip, or waves)")
+	if strings.Contains(view, "vv0.8.10") {
+		t.Error("version must not be double-prefixed")
 	}
+}
+
+func TestSplashScreen_ChecklistStates(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*SplashData)
+		want []string
+	}{
+		{"vps pending", func(d *SplashData) { d.Checked = false; d.VPS = VPSPending; d.Readers[0].State = ReaderPending }, []string{"… conectando…", "Cargando · q salir"}},
+		{"vps online", func(d *SplashData) {}, []string{"● en línea", "● conectado", "Enter continuar · se abre solo en 2 s · q salir"}},
+		{"vps offline", func(d *SplashData) { d.VPS = VPSOffline }, []string{"✕ sin conexión"}},
+		{"reader reconnecting", func(d *SplashData) { d.Readers[0].State = ReaderReconnecting }, []string{"Lector UR4-001", "◐ reconectando"}},
+		{"reader disabled", func(d *SplashData) { d.Readers[0].State = ReaderDisabled }, []string{"○ deshabilitada"}},
+		{"reader offline", func(d *SplashData) { d.Readers[0].State = ReaderOffline }, []string{"✕ sin conexión"}},
+		{"several readers", func(d *SplashData) {
+			d.Readers = []SplashReader{{ID: "a", State: ReaderConnected}, {ID: "b", State: ReaderOffline}, {ID: "c", State: ReaderConnected}}
+		}, []string{"Lectores", "2 conectados de 3"}},
+		{"config missing", func(d *SplashData) { d.ConfigLoaded = false }, []string{"✕ sin archivo · usando entorno"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := readyData()
+			tt.edit(&d)
+			view := splashWith(d, 80, 24)
+			for _, w := range tt.want {
+				if !strings.Contains(view, w) {
+					t.Errorf("view missing %q:\n%s", w, view)
+				}
+			}
+		})
+	}
+}
+
+func TestSplashScreen_FooterSwitchesWhenChecked(t *testing.T) {
+	d := readyData()
+	d.Checked = false
+	view := splashWith(d, 80, 24)
+	if !strings.Contains(view, "Cargando · q salir") || strings.Contains(view, "Enter continuar") {
+		t.Errorf("loading footer wrong:\n%s", view)
+	}
+	d.Checked = true
+	view = splashWith(d, 80, 24)
+	if strings.Contains(view, "Cargando") || !strings.Contains(view, "Enter continuar · se abre solo en 2 s · q salir") {
+		t.Errorf("ready footer wrong:\n%s", view)
+	}
+}
+
+func TestSplashScreen_FixedFrame(t *testing.T) {
+	long := readyData()
+	long.GatewayID = strings.Repeat("gw", 80)
+	long.ConfigPath = "/" + strings.Repeat("muy/largo/", 30)
+	for _, size := range [][2]int{{80, 24}, {120, 32}} {
+		for _, d := range []SplashData{readyData(), long} {
+			m := NewSplashScreen()
+			m.SetSize(size[0], size[1])
+			m.SetData(d)
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != size[1] {
+				t.Fatalf("%dx%d: got %d lines", size[0], size[1], len(lines))
+			}
+			for i, l := range lines {
+				if w := ansi.StringWidth(l); w != size[0] {
+					t.Errorf("%dx%d line %d width %d: %q", size[0], size[1], i, w, ansi.Strip(l))
+				}
+			}
+		}
+	}
+}
+
+func TestSplashScreen_ReadyDump80x24(t *testing.T) {
+	t.Log("\n" + splashWith(readyData(), 80, 24))
 }

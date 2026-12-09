@@ -1,8 +1,12 @@
 package screens
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestStatusScreen_GetStatus(t *testing.T) {
@@ -88,7 +92,7 @@ func TestStatusScreen_View(t *testing.T) {
 	}
 
 	// Should contain section headers
-	expectedSections := []string{"Identity", "Runtime", "Synchronization"}
+	expectedSections := []string{"Servicio", "VPS", "Cola"}
 	for _, section := range expectedSections {
 		if !contains(view, section) {
 			t.Errorf("view should contain %q", section)
@@ -148,5 +152,69 @@ func TestStatusScreen_ViewUsesBackendUptime(t *testing.T) {
 				t.Fatalf("view should contain backend uptime %q, got:\n%s", tt.wantDisplay, view)
 			}
 		})
+	}
+}
+
+// englishLeftovers are words from the old English copy that must not appear
+// in the Spanish views (matched as whole, case-sensitive words).
+var englishLeftovers = []string{
+	"Network", "System", "Settings", "Save", "Press", "Status", "Identity", "Runtime",
+	"Synchronization", "Pending", "Never", "ago", "Address", "Backend", "Unknown",
+	"ONLINE", "OFFLINE", "WAITING", "SYNCING", "Antenna", "Editing", "enabled",
+	"disabled", "Zone", "Protocol", "Port", "location", "No", "back", "quit", "delete",
+	"add", "edit", "Unsaved", "discard", "stay", "cannot", "must", "Company", "Cloud",
+	"Level", "Queue", "Warning", "Threshold", "Access", "Note", "Run", "connected",
+	"readings", "previous", "next", "type", "cancel", "confirm", "navigate", "up", "down",
+	"failed", "duplicate", "invalid", "number", "Delete", "toggle", "cycle", "new",
+}
+
+func assertSpanishView(t *testing.T, view string) {
+	t.Helper()
+	plain := ansi.Strip(view)
+	for _, w := range englishLeftovers {
+		if regexp.MustCompile(`\b` + regexp.QuoteMeta(w) + `\b`).MatchString(plain) {
+			t.Errorf("view has English leftover %q:\n%s", w, plain)
+		}
+	}
+}
+
+func assertFits(t *testing.T, view string, width, height int) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	if height > 0 && len(lines) > height {
+		t.Errorf("view has %d lines, want <= %d", len(lines), height)
+	}
+	for i, l := range lines {
+		if w := ansi.StringWidth(l); w > width {
+			t.Errorf("line %d is %d cells wide, want <= %d: %q", i, w, width, ansi.Strip(l))
+		}
+	}
+}
+
+func TestStatusScreen_SpanishBoxesFitWidth(t *testing.T) {
+	m := NewStatusScreen()
+	m.SetSize(80, 20)
+	m.SetStatus(SystemStatus{
+		GatewayID: "gateway-con-un-nombre-muy-largo-que-no-entra-en-la-caja-de-servicio", CompanyID: "acme",
+		Version: "0.8.10", Uptime: time.Hour + 23*time.Minute, PendingReadings: 3, SyncStatus: "online",
+		AntennaCount: 2, ConnectedAntennas: 1,
+	})
+	view := m.View()
+	t.Logf("Sistema 80×20 body:\n%s", ansi.Strip(view))
+	plain := ansi.Strip(view)
+	for _, want := range []string{"Servicio", "VPS", "Cola", "Versión", "v0.8.10", "Uptime", "1h 23m", "● en línea", "3 pendientes", "1/2 conectadas", "…"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("view should contain %q", want)
+		}
+	}
+	assertSpanishView(t, view)
+	assertFits(t, view, 80, 20)
+	if strings.Contains(view, "7D56F4") || strings.Contains(view, "125;86;244") {
+		t.Error("view must not use the old purple")
+	}
+
+	m.SetStatus(SystemStatus{SyncStatus: "offline"})
+	if !strings.Contains(ansi.Strip(m.View()), "✕ sin conexión") {
+		t.Error("offline VPS should show ✕ sin conexión")
 	}
 }

@@ -1,7 +1,10 @@
 package screens
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestNetworkScreen_GetNetworkInfo(t *testing.T) {
@@ -64,7 +67,7 @@ func TestNetworkScreen_View(t *testing.T) {
 	}
 
 	// Should contain network labels
-	expectedLabels := []string{"WiFi SSID:", "IP Address:", "Gateway:", "Backend"}
+	expectedLabels := []string{"WiFi", "Dirección IP", "Puerta de enlace", "VPS"}
 	for _, label := range expectedLabels {
 		if !contains(view, label) {
 			t.Errorf("view should contain %q", label)
@@ -85,4 +88,29 @@ func TestNetworkScreen_DetectNetworkInfo(t *testing.T) {
 	if info.BackendStatus == "" {
 		t.Error("backend status should not be empty")
 	}
+}
+
+func TestNetworkScreen_SpanishBoxesFitWidth(t *testing.T) {
+	m := NewNetworkScreen()
+	m.SetSize(80, 20)
+	m.SetNetworkInfo(NetworkInfo{
+		SSID: "Planta", IPAddress: "192.168.1.100", Gateway: "192.168.1.1", BackendStatus: "online",
+		BackendURL: "wss://cloud.amg-rfid.com/api/v1/ws/una/ruta/muy/larga/que/no/entra/en/ochenta/columnas",
+	})
+	view := m.View()
+	t.Logf("Red 80×20 body:\n%s", ansi.Strip(view))
+	plain := ansi.Strip(view)
+	for _, want := range []string{"VPS", "● en línea", "Red local", "WiFi", "Dirección IP", "192.168.1.100", "Puerta de enlace", "…"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("view should contain %q", want)
+		}
+	}
+	assertSpanishView(t, view)
+	assertFits(t, view, 80, 20)
+
+	m.SetNetworkInfo(NetworkInfo{BackendStatus: "offline"})
+	if !strings.Contains(ansi.Strip(m.View()), "✕ sin conexión") {
+		t.Error("offline VPS should show ✕ sin conexión")
+	}
+	assertFits(t, m.View(), 80, 20)
 }

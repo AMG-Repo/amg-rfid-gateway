@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -80,12 +81,12 @@ func TestSettingsScreen_View(t *testing.T) {
 	}
 
 	// Should contain title
-	if !strings.Contains(view, "Settings") {
-		t.Error("view should contain 'Settings' title")
+	if !strings.Contains(view, "Configuración") {
+		t.Error("view should contain 'Configuración' title")
 	}
 
 	// Should contain field labels
-	expectedLabels := []string{"Gateway ID", "Company ID", "Cloud URL", "Log Level"}
+	expectedLabels := []string{"Gateway ID", "ID de empresa", "URL del VPS", "Nivel de log"}
 	for _, label := range expectedLabels {
 		if !strings.Contains(view, label) {
 			t.Errorf("view should contain label %q", label)
@@ -316,7 +317,7 @@ func TestSettingsScreen_Validation(t *testing.T) {
 			fieldIdx:  0,
 			value:     "",
 			wantValid: false,
-			wantError: "cannot be empty",
+			wantError: "no puede estar vacío",
 		},
 		{
 			name:      "GatewayID with value is valid",
@@ -540,13 +541,13 @@ func TestSettingsScreen_FieldLabels(t *testing.T) {
 
 	expectedFields := []string{
 		"Gateway ID",
-		"Company ID",
-		"Cloud URL",
-		"Web UI Access",
-		"Web UI Token",
-		"Log Level",
-		"Queue Cap",
-		"Warning Threshold",
+		"ID de empresa",
+		"URL del VPS",
+		"Acceso panel web",
+		"Token panel web",
+		"Nivel de log",
+		"Límite de cola",
+		"Umbral de aviso",
 	}
 
 	if len(m.fields) != len(expectedFields) {
@@ -634,7 +635,7 @@ func TestSettingsScreen_RendersAntennaProtocol(t *testing.T) {
 			m := NewSettingsScreen(cfg)
 			view := m.View()
 
-			assert.Contains(t, view, "Antenna dock Protocol")
+			assert.Contains(t, view, "Protocolo antena dock")
 			assert.Contains(t, view, tt.wantProtocol)
 		})
 	}
@@ -743,10 +744,10 @@ func TestSettingsScreen_ProtocolSelectorHelpMatchesControls(t *testing.T) {
 
 	view := m.View()
 
-	assert.Contains(t, view, "↑/k up")
-	assert.Contains(t, view, "↓/j down")
-	assert.Contains(t, view, "a add antenna")
-	assert.Contains(t, view, "e/enter edit")
+	assert.Contains(t, view, "↑/k subir")
+	assert.Contains(t, view, "↓/j bajar")
+	assert.Contains(t, view, "a agregar antena")
+	assert.Contains(t, view, "e/enter editar")
 }
 
 func TestSettingsScreen_RejectsUnsupportedAntennaProtocol(t *testing.T) {
@@ -804,4 +805,90 @@ func protocolSettingsConfig(protocol config.AntennaProtocol) *config.GatewayConf
 // Helper function
 func intPtr(i int) *int {
 	return &i
+}
+
+func TestSettingsScreen_SpanishViewsFitWidth(t *testing.T) {
+	m := newProtocolSettingsModel(config.ProtocolGeneric)
+	m.values[requireFieldIndex(t, m, "cloud_url")] = "wss://" + strings.Repeat("muy-largo.", 12) + "example.com"
+	m.SetSize(80, 20)
+	cases := map[string]func(SettingsScreenModel) SettingsScreenModel{
+		"list": func(m SettingsScreenModel) SettingsScreenModel { return m },
+		"antenna list": func(m SettingsScreenModel) SettingsScreenModel {
+			m.cursor = requireFieldIndex(t, m, "antenna_protocol:dock")
+			return m
+		},
+		"antenna form": func(m SettingsScreenModel) SettingsScreenModel {
+			m.antennaEditor.startAdd()
+			m.antennaEditor.form.port = "x"
+			m.antennaEditor.err = m.antennaEditor.commitForm().err
+			return m
+		},
+		"antenna delete": func(m SettingsScreenModel) SettingsScreenModel {
+			m.antennaEditor.mode = antennaEditorModeDeleteConfirm
+			return m
+		},
+		"editing with error": func(m SettingsScreenModel) SettingsScreenModel {
+			m.editing, m.editBuffer = true, ""
+			m.editError = m.validateCurrentField().Error()
+			m.saveError = "x"
+			return m
+		},
+		"save prompt":    func(m SettingsScreenModel) SettingsScreenModel { m.promptMode = settingsPromptSaveConfirm; return m },
+		"unsaved prompt": func(m SettingsScreenModel) SettingsScreenModel { m.promptMode = settingsPromptUnsavedExit; return m },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			view := setup(m).View()
+			assertSpanishView(t, view)
+			assertFits(t, view, 80, 0)
+		})
+	}
+	plain := ansi.Strip(m.View())
+	for _, want := range []string{"Configuración", "Gateway ID", "URL del VPS", "Panel web", "Nivel de log", "Editor de antenas", "s guardar", "…"} {
+		assert.Contains(t, plain, want)
+	}
+}
+
+func TestSettingsScreen_SaveAndUnsavedPromptsKeepKeys(t *testing.T) {
+	m := newProtocolSettingsModel(config.ProtocolGeneric)
+	m.SetSize(80, 20)
+	m.cursor = requireFieldIndex(t, m, "gateway_id")
+	press := func(m SettingsScreenModel, k tea.KeyMsg) (SettingsScreenModel, tea.Cmd) {
+		next, cmd := m.Update(k)
+		return next.(SettingsScreenModel), cmd
+	}
+	r := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = press(m, r("x"))
+	m, _ = press(m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	saving, _ := press(m, r("s"))
+	assert.Contains(t, ansi.Strip(saving.View()), "¿Guardar cambios? (y/n)")
+	_, cmd := press(saving, r("y"))
+	require.NotNil(t, cmd)
+	assert.True(t, IsSettingsSaveMsg(cmd()))
+	assert.False(t, SettingsSaveLeavesAfterSave(cmd()))
+
+	leaving, _ := press(m, tea.KeyMsg{Type: tea.KeyEsc})
+	view := ansi.Strip(leaving.View())
+	assert.Contains(t, view, "Cambios sin guardar")
+	assert.Contains(t, view, "y guardar")
+	assert.Contains(t, view, "d descartar")
+	assert.Contains(t, view, "n quedarse")
+	_, cmd = press(leaving, r("y"))
+	assert.True(t, SettingsSaveLeavesAfterSave(cmd()))
+	_, cmd = press(leaving, r("d"))
+	assert.True(t, IsSettingsDiscardChangesMsg(cmd()))
+	_, cmd = press(leaving, r("n"))
+	assert.True(t, IsSettingsStayMsg(cmd()))
+}
+
+func TestSettingsScreen_ActiveCursorIsFirstMarker(t *testing.T) {
+	m := newProtocolSettingsModel(config.ProtocolGeneric)
+	m.antennaEditor.startAdd()
+	m.antennaEditor.formCursor = antennaFormFieldIP
+	plain := ansi.Strip(m.View())
+	first := strings.Index(plain, "▸")
+	require.GreaterOrEqual(t, first, 0)
+	assert.True(t, strings.HasPrefix(plain[first:], "▸ IP:"), "first ▸ must be the active form field so the shell keeps it visible")
 }
