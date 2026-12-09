@@ -115,7 +115,7 @@ func TestShell_LeavingSettingsWithUnsavedEditsPrompts(t *testing.T) {
 			app, cmd := sendKey(t, app, key)
 			assert.False(t, isQuitCmd(cmd))
 			assert.Equal(t, ScreenSettings, app.currentScreen)
-			assert.Contains(t, app.View(), "Unsaved changes")
+			assert.Contains(t, app.View(), "Cambios sin guardar")
 
 			// discard → leaves to the requested target
 			app, cmd = sendKey(t, app, runeKey("d"))

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // NetworkInfo holds network information for display.
@@ -18,78 +17,32 @@ type NetworkInfo struct {
 	BackendURL    string
 }
 
-// NetworkScreenModel represents the network status screen.
+// NetworkScreenModel renders the Red tab body: a VPS connection box and a
+// local network box, sized by SetSize.
 type NetworkScreenModel struct {
-	// Network information
 	info NetworkInfo
 
-	// Dimensions
 	width  int
 	height int
 
-	// Styles
-	styles *NetworkScreenStyles
-}
-
-// NetworkScreenStyles holds styles for the network screen.
-type NetworkScreenStyles struct {
-	Title        lipgloss.Style
-	Subtitle     lipgloss.Style
-	Label        lipgloss.Style
-	Value        lipgloss.Style
-	Connected    lipgloss.Style
-	Disconnected lipgloss.Style
-	Warning      lipgloss.Style
-	Help         lipgloss.Style
-}
-
-// NewNetworkScreenStyles creates default styles.
-func NewNetworkScreenStyles() *NetworkScreenStyles {
-	return &NetworkScreenStyles{
-		Title: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")).
-			MarginLeft(2).
-			MarginBottom(1),
-		Subtitle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#B8B8B8")).
-			MarginLeft(2).
-			MarginBottom(2),
-		Label: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#B8B8B8")).
-			MarginLeft(4).
-			Width(20),
-		Value: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FFFFFF")),
-		Connected: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#04B575")),
-		Disconnected: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF4672")),
-		Warning: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F9D71C")),
-		Help: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")).
-			MarginTop(2).
-			MarginLeft(2),
-	}
+	theme Theme
 }
 
 // NewNetworkScreen creates a new network status screen.
 func NewNetworkScreen() NetworkScreenModel {
 	return NetworkScreenModel{
-		info:   detectNetworkInfo(),
-		styles: NewNetworkScreenStyles(),
+		info:  detectNetworkInfo(),
+		theme: NoxTheme(),
 	}
 }
 
 // detectNetworkInfo attempts to detect network information from the OS.
 func detectNetworkInfo() NetworkInfo {
 	info := NetworkInfo{
-		SSID:          "Unknown",
-		IPAddress:     "Unknown",
-		Gateway:       "Unknown",
-		BackendStatus: "Unknown",
+		SSID:          "—",
+		IPAddress:     "—",
+		Gateway:       "—",
+		BackendStatus: "—",
 		BackendURL:    "wss://cloud.amg-rfid.com/api/v1/ws",
 	}
 
@@ -142,48 +95,49 @@ func (m NetworkScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// View renders the screen.
+// View renders within width×height cells: lines are truncated, never wrapped.
 func (m NetworkScreenModel) View() string {
-	// Build title
-	title := m.styles.Title.Render("Network Status")
-	subtitle := m.styles.Subtitle.Render("Network configuration and connectivity")
-
-	// Build network info display
-	var content string
-
-	content += m.renderRow("WiFi SSID:", m.info.SSID, false)
-	content += m.renderRow("IP Address:", m.info.IPAddress, false)
-	content += m.renderRow("Gateway:", m.info.Gateway, false)
-	content += m.renderRow("Backend URL:", m.info.BackendURL, false)
-
-	// Backend status with color
-	status := m.styles.Connected.Render("ONLINE")
-	if m.info.BackendStatus != "online" {
-		status = m.styles.Disconnected.Render("OFFLINE")
+	t := m.theme
+	width, height := bodySize(m.width, m.height)
+	kv := func(k, v string) string {
+		return PadRight(t, t.Dim.Render(k), 18) + t.Text.Render(v)
 	}
-	content += m.renderRow("Backend Status:", status, true)
 
-	// Warning message
-	warning := m.styles.Warning.Render("\n\nNote: Network configuration via raspi-config")
-	warning += "\n" + m.styles.Warning.Render("Run: sudo raspi-config")
-
-	// Build help
-	help := m.styles.Help.Render("ESC back • q/ctrl+c quit")
-
-	// Combine all
-	return title + "\n" + subtitle + "\n\n" + content + warning + "\n\n" + help
+	state := t.Success.Render("● en línea")
+	if m.info.BackendStatus != "online" {
+		state = t.Error.Render("✕ sin conexión")
+	}
+	lines := Box(t, "VPS", t.Heading, ColorBorderCtl, []string{
+		kv("Estado", "") + state,
+		kv("URL", m.info.BackendURL),
+	}, width)
+	lines = append(lines, Box(t, "Red local", t.Heading, ColorBorderCtl, []string{
+		kv("WiFi", m.info.SSID),
+		kv("Dirección IP", m.info.IPAddress),
+		kv("Puerta de enlace", m.info.Gateway),
+	}, width)...)
+	lines = append(lines, t.Dim.Render("La red se configura con ")+t.Key.Render("sudo raspi-config"))
+	return fitLines(lines, width, height)
 }
 
-// renderRow renders a label-value row.
-func (m NetworkScreenModel) renderRow(label, value string, isStyled bool) string {
-	labelStr := m.styles.Label.Render(label)
-	var valueStr string
-	if isStyled {
-		valueStr = value // Already styled
-	} else {
-		valueStr = m.styles.Value.Render(value)
+// bodySize returns the size set by the shell, or 80×19 when none was set.
+func bodySize(width, height int) (int, int) {
+	if width <= 0 || height <= 0 {
+		return 80, 19
 	}
-	return labelStr + valueStr + "\n"
+	return width, height
+}
+
+// fitLines keeps at most height lines, each truncated to width cells.
+func fitLines(lines []string, width, height int) string {
+	if height > 0 && len(lines) > height {
+		lines = lines[:height]
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = Truncate(l, width)
+	}
+	return strings.Join(out, "\n")
 }
 
 // SetSize updates the screen dimensions.
