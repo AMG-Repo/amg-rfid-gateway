@@ -513,6 +513,20 @@ Features:
 - Real-time reading display
 - Tool verification status
 
+Layout: a sticky header with the AMG TagTrace · Gateway brand, a compact status row (VPS,
+antennas, "Cola N", LAN access), the Manual / Automático and theme switches and the clock. Below
+it, a section nav (client-side, `#movimientos`, `#historial`, `#sin-asignar`, `#estado`):
+
+- **Movimientos** (pending count): "⚠ Requieren tu atención" (failed saves, stuck confirmations
+  and only company cards, EPC prefix `AE`), then the "↓ Entradas al almacén" and "↑ Salidas del
+  almacén" lanes side by side (stacked below 900 px; an empty lane is one line), and a "Ver
+  historial de hoy (N) →" button. The "Todas / ↓ Entradas / ↑ Salidas" filter sits at the right
+  of the nav.
+- **Historial**: today's confirmations.
+- **Tags sin asignar** (warning badge with the AE count): AE cards first, foreign tags folded below.
+- **Estado y antenas** (amber dot when an antenna is not reading): status cells, antenna list and
+  sync queue details.
+
 The header has a **Manual / Automático** switch (needs the web token in LAN mode) that calls
 `POST /api/auto-confirm` and survives restarts. In automatic mode a banner shows the rule
 ("Automático: confirma solo tras 1 min sin lectura y 3+ lecturas", from `auto_confirm_idle` and

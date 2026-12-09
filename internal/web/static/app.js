@@ -7,6 +7,10 @@
   var UNASSIGNED_GRACE_MS = 60000; // keep a live-read unassigned tag while the inbox catches up
   var POLL_MS = 15000;
   var PICKER_MAX = 50;
+  // Company kanban cards carry EPCs starting with "AE"; any other unassigned
+  // EPC is a foreign tag (another plant, a pallet, a badge) seen in passing.
+  var COMPANY_EPC_PREFIX = "AE";
+  var VIEWS = ["movimientos", "historial", "sin-asignar", "estado"];
 
   var MOV = {
     entrada: {
@@ -44,10 +48,10 @@
   var antennas = null; // last /api/antennas
   var history = null; // last /api/history
   var kanbans = null; // cached /api/kanbans (picker source)
-  var lastIssue = "";
   var modeBusy = false; // a mode switch request is in flight
   var toastTimer;
   var narrow = window.matchMedia("(max-width: 899px)");
+  var view = "movimientos";
 
   // ── tiny DOM helpers (text nodes only, never markup strings) ──
   function $(id) {
@@ -65,6 +69,11 @@
   }
   function setNodes(el, parts) {
     el.replaceChildren.apply(el, parts);
+  }
+  // c: a card or an EPC string.
+  function isCompanyCard(c) {
+    var epc = typeof c === "string" ? c : (c && c.epc) || "";
+    return epc.toUpperCase().indexOf(COMPANY_EPC_PREFIX) === 0;
   }
   function other(m) {
     return m === "entrada" ? "salida" : "entrada";
@@ -776,21 +785,21 @@
         ),
       ];
     } else {
-      var b = h("button", "btn-warn", "Ver tags", {
+      var b = h("button", "btn-warn", "Ver tarjetas", {
         type: "button",
         "data-fk": "as:all",
-        "aria-label": "Ver los " + n + " tags sin asignar",
+        "aria-label": "Ver las " + n + " tarjetas AE en Tags sin asignar",
       });
       b.addEventListener("click", () => {
-        open.add("u");
-        render("#u-first");
+        showView("sin-asignar", true);
       });
       acts = [b];
     }
     return row({
       key: "u",
       cls: "attn wide",
-      kan: n === 1 ? "Tag sin asignar" : n + " tags sin asignar",
+      kan:
+        n === 1 ? "Tarjeta AE sin asignar" : n + " tarjetas AE sin asignar",
       meta:
         n === 1
           ? [
@@ -1004,7 +1013,12 @@
     }
     sec.append(top);
     if (!items.length) {
-      sec.append(h("p", "lane-empty", "Sin " + m.plural + " por confirmar."));
+      var e = h("p", "lane-empty");
+      e.append(
+        h("span", "t-ok", "✓ ", { "aria-hidden": "true" }),
+        "Sin " + m.plural + " por confirmar.",
+      );
+      sec.append(e);
       return sec;
     }
     var sc = h("div", "lane-scroll");
@@ -1031,11 +1045,21 @@
     sec.append(sc);
     return sec;
   }
+  function unassignedCards() {
+    return Array.from(cards.values()).filter(
+      (c) => c.unassigned && c.status !== "fail",
+    );
+  }
+  // Only company (AE) cards need the operator; foreign tags wait, folded, in
+  // "Tags sin asignar".
   function attentionItems() {
     var all = Array.from(cards.values());
+    var un = unassignedCards();
+    var ae = un.filter(isCompanyCard);
     return {
       fails: all.filter((c) => c.status === "fail"),
-      un: all.filter((c) => c.unassigned && c.status !== "fail"),
+      un: ae,
+      foreign: un.length - ae.length,
       stuck: status && status.stuck_count > 0 ? status.stuck_count : 0,
     };
   }
@@ -1046,11 +1070,26 @@
     var z = h("section", "attn-zone", undefined, {
       "aria-labelledby": "attn-h",
     });
-    z.append(
+    var zh = h("div", "panel-h");
+    zh.append(
       h("h3", "", "⚠ Requieren tu atención (" + attentionCount(a) + ")", {
         id: "attn-h",
       }),
     );
+    if (a.foreign) {
+      var link = h(
+        "a",
+        "",
+        a.foreign +
+          (a.foreign === 1 ? " tag ajeno" : " tags ajenos") +
+          " en «Tags sin asignar»",
+        { href: "#sin-asignar" },
+      );
+      var p = h("p", "", "Solo tarjetas AE · ");
+      p.append(link);
+      zh.append(p);
+    }
+    z.append(zh);
     var ul = h("ul", "rows");
     a.fails.forEach((c) => {
       ul.append(oneRow(c));
@@ -1101,6 +1140,7 @@
     feed.hidden = !$("empty").hidden;
     syncFilter();
     updateNote();
+    renderUnassigned();
 
     var target = null;
     if (focusSel === "#u-first") target = feed.querySelector(".sub [data-fk]");
@@ -1108,6 +1148,114 @@
       target = feed.querySelector(focusSel) || feed.querySelector(".lane h3");
     else if (fk) target = feed.querySelector('[data-fk="' + fk + '"]');
     if (target && !target.disabled) target.focus();
+  }
+
+  // "Tags sin asignar": AE cards first, foreign tags folded after them.
+  function unItem(c) {
+    var meta = [c.ant ? c.ant + " · " : "", agoSpan([c.epc])];
+    if (c.rssi !== null && c.rssi !== 0) meta.push(" · " + c.rssi + " dBm");
+    return row({
+      epc: c.epc,
+      cls: isCompanyCard(c) ? "attn" : "",
+      mono: true,
+      kan: c.epc,
+      meta: meta,
+      acts: [assignBtn("Asignar", "Asignar el tag " + c.epc, c, "ua:" + c.epc)],
+    });
+  }
+  function renderUnassigned() {
+    var body = $("un-body");
+    var un = unassignedCards();
+    var ae = un.filter(isCompanyCard);
+    var foreign = un.filter((c) => !isCompanyCard(c));
+    var wasOpen = Boolean(body.querySelector("details[open]"));
+    var active = document.activeElement;
+    var fk = active && body.contains(active) ? active.dataset.fk : "";
+    body.replaceChildren();
+    $("un-note").textContent =
+      ae.length +
+      (ae.length === 1 ? " tarjeta AE" : " tarjetas AE") +
+      " · " +
+      foreign.length +
+      (foreign.length === 1 ? " tag ajeno" : " tags ajenos");
+    if (ae.length) {
+      body.append(h("h3", "un-h t-warn", "⚠ Tarjetas AE de la empresa"));
+      var ul = h("ul", "rows");
+      ae.forEach((c) => {
+        ul.append(unItem(c));
+      });
+      body.append(ul);
+    } else {
+      var e = h("p", "lane-empty");
+      e.append(
+        h("span", "t-ok", "✓ ", { "aria-hidden": "true" }),
+        "Sin tarjetas AE por asignar.",
+      );
+      body.append(e);
+    }
+    if (foreign.length) {
+      var d = h("details", "foreign");
+      d.open = wasOpen;
+      d.append(
+        h(
+          "summary",
+          "",
+          "Tags ajenos (" + foreign.length + ") · no son tarjetas AE",
+        ),
+      );
+      var fl = h("ul", "rows");
+      foreign.forEach((c) => {
+        fl.append(unItem(c));
+      });
+      d.append(fl);
+      body.append(d);
+    }
+    body.querySelectorAll("[data-confirm]").forEach((b) => {
+      if (busy) b.disabled = true;
+      else if (!canWrite()) {
+        b.disabled = true;
+        b.title = "Ingresa el token para confirmar";
+      }
+    });
+    var badge = $("n-un");
+    badge.hidden = !ae.length;
+    badge.textContent = ae.length + " AE";
+    badge.setAttribute(
+      "aria-label",
+      ae.length + (ae.length === 1 ? " tarjeta AE" : " tarjetas AE") + " sin asignar",
+    );
+    if (fk) {
+      var t = body.querySelector('[data-fk="' + fk + '"]');
+      if (t && !t.disabled) t.focus();
+    }
+  }
+
+  // ── section navigation (hash) ──────────────────────────────
+  function showView(v, focus) {
+    if (VIEWS.indexOf(v) === -1) v = "movimientos";
+    view = v;
+    if (location.hash !== "#" + v) replaceHash(v);
+    document.querySelectorAll(".tabs .tab").forEach((t) => {
+      if (t.dataset.view === v) t.setAttribute("aria-current", "page");
+      else t.removeAttribute("aria-current");
+    });
+    VIEWS.forEach((x) => {
+      $("v-" + x).hidden = x !== v;
+    });
+    if (focus) {
+      var hd = $("v-" + v).querySelector("h2");
+      if (hd) hd.focus();
+    }
+  }
+  function replaceHash(v) {
+    try {
+      window.history.replaceState(null, "", "#" + v);
+    } catch {
+      location.hash = v;
+    }
+  }
+  function viewFromHash() {
+    return location.hash.replace(/^#/, "") || "movimientos";
   }
 
   function pendingIn(mov) {
@@ -1146,9 +1294,12 @@
         : "") +
       (sseUp ? " · en vivo" : " · sin conexión en vivo");
     $("count-note").textContent = text;
+    $("n-mov").textContent = String(pendingIn());
+    $("n-mov").setAttribute("aria-label", pendingIn() + " por confirmar");
   }
   function setFilter(f, focusSel) {
     filter = f;
+    if (view !== "movimientos") showView("movimientos");
     render(focusSel);
   }
   function hideToast() {
@@ -1350,10 +1501,86 @@
     var sv = $("v-sum");
     sv.textContent = loaded ? issue || "Todo en orden" : "Conectando…";
     sv.className = "sum-val" + (issue ? (bad ? " t-bad" : " t-warn") : "");
-    if (issue && issue !== lastIssue) $("sys").open = true;
-    lastIssue = issue;
+    renderPills(st, active, reading, token);
     $("b-vps").hidden = !(st && !st.vps_online);
     renderMode();
+  }
+
+  // Compact always-visible status row in the sticky header.
+  function pill(id, shown, dotCls, parts, warn) {
+    var p = $(id);
+    p.hidden = !shown;
+    if (!shown) return;
+    p.className = "pill" + (warn ? " warn" : "");
+    var nodes = [];
+    if (dotCls !== null)
+      nodes.push(
+        h("span", "status-dot " + dotCls, undefined, { "aria-hidden": "true" }),
+      );
+    setNodes(p, nodes.concat(parts));
+  }
+  function renderPills(st, active, reading, token) {
+    pill(
+      "p-vps",
+      Boolean(st),
+      st && st.vps_online ? "online" : "offline",
+      [
+        st && st.vps_online
+          ? "VPS en línea"
+          : h("span", "t-bad", "VPS sin conexión"),
+      ],
+      st && !st.vps_online,
+    );
+    var down = active.filter((a) => a.state !== "reading");
+    var antParts;
+    if (!antennas || !antennas.length) antParts = null;
+    else if (!active.length) antParts = ["Sin antenas activas"];
+    else if (down.length)
+      antParts = [
+        h(
+          "span",
+          "t-warn",
+          down
+            .map(
+              (a) =>
+                a.id + (a.state === "reconnecting" ? " reconectando" : " sin leer"),
+            )
+            .join(", "),
+        ),
+      ];
+    else
+      antParts = [
+        "Antenas " + reading.length + "/" + active.length + " leyendo",
+      ];
+    pill(
+      "p-ant",
+      Boolean(antParts),
+      down.length || !active.length ? "" : "online",
+      antParts || [],
+      down.length > 0,
+    );
+    var qWarn = Boolean(st && (st.pending_warning || st.stuck_count > 0));
+    pill(
+      "p-q",
+      Boolean(st),
+      null,
+      st ? ["Cola ", h("b", "mono", String(st.pending_count))] : [],
+      qWarn,
+    );
+    pill(
+      "p-acc",
+      requiresBearer,
+      token ? "online" : "",
+      [token ? "LAN · con token" : h("span", "t-warn", "LAN · falta token")],
+      !token,
+    );
+    var est = $("dot-est");
+    est.hidden = !down.length;
+    est.setAttribute(
+      "aria-label",
+      down.length +
+        (down.length === 1 ? " antena sin conectar" : " antenas sin conectar"),
+    );
   }
 
   // ── confirmation mode ──────────────────────────────────────
@@ -1370,6 +1597,10 @@
       "+ lecturas. Úsalo solo si este es el único gateway que lee estos tags."
     );
   }
+  // One-line version for the Movimientos notice.
+  function autoShortText(st) {
+    return autoRuleText(st).split(". Úsalo")[0] + ".";
+  }
   function renderMode() {
     var on = Boolean(status && status.auto_confirm);
     document.querySelectorAll("#mode-hdr [data-m]").forEach((b) => {
@@ -1377,7 +1608,7 @@
       b.disabled = modeBusy;
     });
     $("b-auto").hidden = !on;
-    $("b-auto-msg").textContent = on ? autoRuleText(status) : "";
+    $("b-auto-msg").textContent = on ? autoShortText(status) : "";
   }
   async function setMode(on) {
     if (modeBusy || !status || Boolean(status.auto_confirm) === on) return;
@@ -1430,16 +1661,20 @@
 
   // ── history ────────────────────────────────────────────────
   function renderHistory() {
-    var box = $("hist");
-    if (!history || !history.length) {
-      box.hidden = true;
-      return;
-    }
-    box.hidden = false;
+    var n = history ? history.length : 0;
+    $("n-hist").textContent = String(n);
+    $("n-hist").setAttribute(
+      "aria-label",
+      n + (n === 1 ? " confirmada hoy" : " confirmadas hoy"),
+    );
+    $("go-hist-n").textContent = String(n);
     $("hist-count").textContent =
-      history.length + (history.length === 1 ? " confirmada" : " confirmadas");
+      n + (n === 1 ? " confirmada" : " confirmadas");
+    $("hist-empty").hidden = n > 0;
     var list = $("hist-list");
     list.replaceChildren();
+    list.hidden = !n;
+    if (!n) return;
     history.forEach((d) => {
       var mov = MOV[d.action] || MOV.entrada;
       var li = h("li", "hrow");
@@ -1788,6 +2023,18 @@
     syncTokenForm();
     say("Token guardado.");
   });
+  window.addEventListener("hashchange", () => {
+    showView(viewFromHash(), true);
+  });
+  document.querySelectorAll(".tabs .tab").forEach((t) => {
+    t.addEventListener("click", (e) => {
+      e.preventDefault();
+      showView(t.dataset.view);
+    });
+  });
+  $("go-hist").addEventListener("click", () => {
+    showView("historial", true);
+  });
   $("picker-q").addEventListener("input", renderPicker);
   $("picker-form").addEventListener("submit", submitPicker);
   $("picker-cancel").addEventListener("click", closePicker);
@@ -1800,6 +2047,7 @@
   });
 
   setTheme(document.documentElement.dataset.theme, false);
+  showView(viewFromHash());
   tickAgo();
   setInterval(tickAgo, 1000);
   render();
