@@ -521,10 +521,7 @@ func (a *App) renderHeader() []string {
 	if a.cfg != nil {
 		gw = a.cfg.GatewayID
 	}
-	version := a.version
-	if version != "" && !strings.HasPrefix(version, "v") {
-		version = "v" + version
-	}
+	version := screens.FormatVersion(a.version)
 	// Brand + borders take priority; the right side truncates first.
 	right := t.Dim.Render(screens.Truncate(version+" · "+gw, max(1, w-lipgloss.Width(brand(t))-12)))
 	left := brand(t)
@@ -586,9 +583,11 @@ func clipAroundCursor(content string, height int) string {
 	return strings.Join(lines[start:start+height], "\n")
 }
 
-// brand renders the TagTrace text brand: "AMG │ TAGTRACE · GATEWAY" with a red M.
+// brand renders the TagTrace text brand "AMG │ <◦≡])) TAGTRACE · GATEWAY": a red M,
+// and the tag icon (notch, chip hole, lines) with its RFID waves in red.
 func brand(t screens.Theme) string {
 	return t.Text.Bold(true).Render("A") + t.Error.Bold(true).Render("M") + t.Text.Bold(true).Render("G") +
 		t.Base.Foreground(screens.ColorBorder).Render(" │ ") +
+		t.Text.Render("<◦≡]") + t.Error.Bold(true).Render("))") + t.Text.Render(" ") +
 		t.Text.Bold(true).Render("TAGTRACE") + t.Dim.Render(" · GATEWAY")
 }

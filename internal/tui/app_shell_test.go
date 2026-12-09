@@ -173,7 +173,7 @@ func TestShell_AntennaBoxesShowState(t *testing.T) {
 	assert.Contains(t, view, "Últ. sin lecturas")
 	assert.Contains(t, view, "● en línea")
 	assert.Contains(t, view, "3 pendientes")
-	assert.Contains(t, view, "AMG │ TAGTRACE · GATEWAY")
+	assert.Contains(t, view, "AMG │ <◦≡])) TAGTRACE · GATEWAY")
 	assert.Contains(t, view, "v0.8.10 · gateway-original")
 	assert.Contains(t, view, "actualiza c/ 1 s")
 	assert.NotContains(t, view, "r reconectar")
@@ -233,5 +233,17 @@ func assertFixedFrame(t *testing.T, view string, width, height int) {
 	require.Len(t, lines, height)
 	for i, line := range lines {
 		assert.Equal(t, width, ansi.StringWidth(line), "line %d: %q", i, ansi.Strip(line))
+	}
+}
+
+// The key footer is always the last row of the frame, whatever the size.
+func TestShell_FooterIsLastRow(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {120, 32}, {200, 50}} {
+		app := newShellApp(t, size[0], size[1])
+		lines := strings.Split(app.View(), "\n")
+		require.Len(t, lines, size[1])
+		last := ansi.Strip(lines[len(lines)-1])
+		assert.Contains(t, last, "actualiza c/ 1 s", "size %dx%d", size[0], size[1])
+		assert.Contains(t, last, "q salir", "size %dx%d", size[0], size[1])
 	}
 }

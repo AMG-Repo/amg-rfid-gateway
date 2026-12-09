@@ -194,11 +194,19 @@ func (m AntennasScreenModel) renderStatusBox() []string {
 	return Box(t, "Estado", t.Heading, ColorBorderCtl, lines, StatusBoxWidth)
 }
 
-func withV(v string) string {
-	if v == "" || strings.HasPrefix(v, "v") {
-		return v
+func withV(v string) string { return FormatVersion(v) }
+
+// FormatVersion adds a "v" prefix only to release numbers ("0.8.10" ->
+// "v0.8.10"); placeholders ("-", "—") show as "—" and other values (a
+// "dev" build) are shown as they are.
+func FormatVersion(v string) string {
+	switch {
+	case v == "-" || v == "—":
+		return "—"
+	case v != "" && v[0] >= '0' && v[0] <= '9':
+		return "v" + v
 	}
-	return "v" + v
+	return v
 }
 
 // SetSize sets the body rectangle size.

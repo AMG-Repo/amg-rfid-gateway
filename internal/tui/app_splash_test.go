@@ -29,7 +29,7 @@ func update(app *App, msg tea.Msg) (*App, tea.Cmd) {
 func TestSplash_LoadingThenReady(t *testing.T) {
 	app := newSplashApp(t, 80, 24)
 	view := ansi.Strip(app.View())
-	assert.Contains(t, view, "AMG │ TAGTRACE · GATEWAY")
+	assert.Contains(t, view, "AMG │ <◦≡])) TAGTRACE · GATEWAY")
 	assert.Contains(t, view, "v0.8.10")
 	assert.Contains(t, view, "gateway-original")
 	assert.Contains(t, view, "config.yaml")

@@ -191,7 +191,7 @@ func splashWith(d SplashData, w, h int) string {
 
 func readyData() SplashData {
 	return SplashData{
-		Brand:        "AMG │ TAGTRACE · GATEWAY",
+		Brand:        "AMG │ <◦≡])) TAGTRACE · GATEWAY",
 		Version:      "0.8.10",
 		GatewayID:    "e2e-gateway",
 		ConfigPath:   "/etc/amg-rfid-gateway/config.yaml",
@@ -204,7 +204,7 @@ func readyData() SplashData {
 
 func TestSplashScreen_ViewShowsBrandVersionGateway(t *testing.T) {
 	view := splashWith(readyData(), 80, 24)
-	for _, want := range []string{"AMG │ TAGTRACE · GATEWAY", "v0.8.10", "e2e-gateway", "AMG  │", "Configuración", "/etc/amg-rfid-gateway/config.yaml", "✓"} {
+	for _, want := range []string{"AMG │ <◦≡])) TAGTRACE · GATEWAY", "v0.8.10", "e2e-gateway", "AMG  │", "Configuración", "/etc/amg-rfid-gateway/config.yaml", "✓"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
 		}

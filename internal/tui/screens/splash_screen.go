@@ -50,7 +50,7 @@ type SplashReader struct {
 // SplashData is everything the loading screen shows; the app fills it from
 // the config and the bridge client.
 type SplashData struct {
-	// Brand is the pre-rendered header brand ("AMG │ TAGTRACE · GATEWAY").
+	// Brand is the pre-rendered header brand ("AMG │ <◦≡])) TAGTRACE · GATEWAY").
 	Brand        string
 	Version      string
 	GatewayID    string
@@ -138,10 +138,7 @@ func (m SplashScreenModel) View() string {
 func (m SplashScreenModel) topBorder(w int) string {
 	t := m.theme
 	ring := t.Base.Foreground(ColorRing)
-	v := m.data.Version
-	if v != "" && !strings.HasPrefix(v, "v") {
-		v = "v" + v
-	}
+	v := FormatVersion(m.data.Version)
 	right := t.Dim.Render(v)
 	left := m.data.Brand
 	if max(0, w-8-ansi.StringWidth(right)-ansi.StringWidth(left)) < 1 {
