@@ -378,7 +378,7 @@ logged at startup as `WARNING: config ignores unknown root keys: ...`.
 | `web_port` | int | 9090 | Web UI port |
 | `web_listen_addr` | string | 0.0.0.0 | Web UI bind address |
 | `vps_api_url` | string | required | VPS REST API base URL (device token endpoint and tool sync). Must be `https://`; `http://` is only accepted for loopback hosts |
-| `sync_tools_interval` | duration | 1h | Tool sync frequency |
+| `sync_tools_interval` | duration | 1h | Tool sync frequency. A read of an EPC missing from the local map (no tool tag, no user badge) also requests a sync, at most one a minute; each unknown EPC requests at most once, so a foreign tag read continuously costs one sync and then waits for this interval |
 | `confirmation_retry_interval` | duration | 30s | Base wait before resending a failed confirmation; it doubles after each failure (`interval × 2^(failures-1)`, capped at 30 min). After 10 failed sends the confirmation is stuck until requeued |
 | `max_pending_confirmations` | int | 10000 | Queue size limit (0=unlimited); at the limit new confirmations are rejected with `queue_full`, nothing queued is discarded |
 | `pending_warning_threshold` | int | 1000 | Warning threshold (0=never) |
