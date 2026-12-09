@@ -150,6 +150,26 @@ func (v *Verifier) GetAntennaZone(antennaID string) string {
 	return ""
 }
 
+// ReadingZone returns the zone ("entrada", "salida", or empty) of the antenna
+// ID a reading carries: a reader ID, or a location one of its ports maps to
+// (port_locations), which takes the zone of that reader.
+func (v *Verifier) ReadingZone(antennaID string) string {
+	if antennaID == "" {
+		return ""
+	}
+	if zone := v.GetAntennaZone(antennaID); zone != "" {
+		return zone
+	}
+	for _, ant := range v.antennas {
+		for _, loc := range ant.PortLocations {
+			if loc == antennaID {
+				return v.GetAntennaZone(ant.ID)
+			}
+		}
+	}
+	return ""
+}
+
 // ValidateAction validates the action string.
 // Returns error if action is not "entrada" or "salida".
 func (v *Verifier) ValidateAction(action string) error {

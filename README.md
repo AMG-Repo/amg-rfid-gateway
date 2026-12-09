@@ -288,7 +288,10 @@ data_path: "/opt/amg-rfid-gateway/data"
 # Protocol field: "generic" is the supported default for current packet handling.
 # "zebra" is accepted by configuration and fails explicitly at runtime until
 # Zebra-specific reader support is implemented.
-# Zone field: "entrada" (entry), "salida" (exit), or "" (empty for auto-detect)
+# Zone field: "entrada" (entry), "salida" (exit), or "" (empty for auto-detect).
+# Locations mapped by port_locations take the zone of their reader. In automatic
+# mode, an "entrada" reader also enters tags with no known location on their
+# first pass.
 antennas:
   - id: "ANT-001"
     ip: "192.168.1.100"
@@ -667,8 +670,11 @@ the opposite movement (last `entrada` → `salida`, last `salida` → `entrada`)
 cached location implies one too (in the warehouse → `salida`, anywhere else → `entrada`). When both
 exist and disagree (for example a movement made elsewhere, seen through the tools sync) the pass is
 dropped and nothing is written; when only one exists it decides. A tag with no retained local
-confirmation whose location is unknown or blank (no tool row, empty/NULL location) is not
-auto-confirmed, and any failed lookup skips the pass; it stays for a manual confirm. `occurred_at` is the last read and `antenna_id` the last antenna. It uses the same path as
+confirmation whose location is unknown or blank (no tool row, empty/NULL location, for example a
+card just confirmed on the web) enters (`entrada`) when the antenna that read its pass last has zone
+`entrada`, its first entry into the warehouse; read last by any other antenna it is not
+auto-confirmed. Any failed lookup skips the pass; it stays for a manual confirm. A location mapped
+by a reader port (`port_locations`) takes the zone of that reader. `occurred_at` is the last read and `antenna_id` the last antenna. It uses the same path as
 `POST /api/confirm` (confirmation id, online send, offline queue with retries, location update); the
 movement shows `auto: true` in `/api/history` and an SSE `auto_confirmed` event
 (`{"uii", "action", "confirmation_id"}`) is sent. At most one automatic confirm per pass: every
