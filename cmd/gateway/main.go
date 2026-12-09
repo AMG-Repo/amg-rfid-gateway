@@ -239,6 +239,10 @@ func main() {
 	antennaCtx, antennaCancel := context.WithCancel(context.Background())
 	defer antennaCancel()
 
+	// Reads of an EPC missing from the local map ask for a tools sync (at
+	// most one a minute) before reaching the tracker.
+	readPath := syncpkg.NewUnknownEPCTrigger(tracker, localStore, toolsSync)
+
 	var antennaWg sync.WaitGroup
 	for _, ant := range cfg.Antennas {
 		if !ant.Enabled {
@@ -249,7 +253,7 @@ func main() {
 		antennaWg.Add(1)
 		go func(antenna config.AntennaConfig) {
 			defer antennaWg.Done()
-			runAntennaWithReconnect(antennaCtx, antenna, tracker, healthMonitor, cfg, antennaProvider, eventBus)
+			runAntennaWithReconnect(antennaCtx, antenna, readPath, healthMonitor, cfg, antennaProvider, eventBus)
 		}(ant)
 	}
 
