@@ -81,6 +81,10 @@ type App struct {
 	lastStatus   screens.SystemStatus
 	lastAntennas []screens.AntennaInfo
 	bridgeOK     bool
+	// polled is true once the bridge answered (ok or failed) at least once.
+	polled bool
+	// cfgLoaded is true when the config came from the YAML file.
+	cfgLoaded bool
 
 	// pending is where to go after Settings resolves its unsaved-changes prompt.
 	pending *leaveTarget
@@ -90,6 +94,7 @@ type App struct {
 func NewApp(cfgPath string, version string) (*App, error) {
 	// Try to load config
 	cfg, err := config.LoadFromYAML(cfgPath)
+	cfgLoaded := err == nil
 	if err != nil {
 		// Fallback to env
 		cfg = config.LoadFromEnv()
@@ -110,6 +115,7 @@ func NewApp(cfgPath string, version string) (*App, error) {
 		version:       version,
 		theme:         screens.NoxTheme(),
 		bridgeClient:  bridgeClient,
+		cfgLoaded:     cfgLoaded,
 	}
 
 	// Initialize with default data
@@ -254,8 +260,49 @@ func (a *App) mergeAntennas(live []screens.AntennaInfo) []screens.AntennaInfo {
 }
 
 func (a *App) refreshAntennasScreen() {
-	a.antennas.SetAntennas(a.mergeAntennas(a.lastAntennas))
+	merged := a.mergeAntennas(a.lastAntennas)
+	a.antennas.SetAntennas(merged)
 	a.antennas.SetStatus(a.lastStatus, a.bridgeOK, a.version)
+	a.splash.SetData(a.splashData(merged))
+}
+
+// splashData builds the loading checklist from the config and the last poll.
+func (a *App) splashData(merged []screens.AntennaInfo) screens.SplashData {
+	d := screens.SplashData{
+		Brand:        brand(a.theme),
+		Version:      a.version,
+		ConfigPath:   a.configPath,
+		ConfigLoaded: a.cfgLoaded,
+		Checked:      a.polled,
+	}
+	if a.cfg != nil {
+		d.GatewayID = a.cfg.GatewayID
+	}
+	switch {
+	case !a.polled:
+		d.VPS = screens.VPSPending
+	case a.bridgeOK && (a.lastStatus.SyncStatus == "online" || a.lastStatus.SyncStatus == "syncing"):
+		d.VPS = screens.VPSOnline
+	default:
+		d.VPS = screens.VPSOffline
+	}
+	for _, ant := range merged {
+		r := screens.SplashReader{ID: ant.ID}
+		switch {
+		case !ant.Enabled:
+			r.State = screens.ReaderDisabled
+		case !a.polled:
+			r.State = screens.ReaderPending
+		case !a.bridgeOK || !ant.HasData:
+			r.State = screens.ReaderOffline
+		case ant.Connected:
+			r.State = screens.ReaderConnected
+		default:
+			r.State = screens.ReaderReconnecting
+		}
+		d.Readers = append(d.Readers, r)
+	}
+	return d
 }
 
 // Update handles messages and updates the application state.
@@ -271,11 +318,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.network.SetSize(bodyW, bodyH)
 		a.status.SetSize(bodyW, bodyH)
 		a.settings.SetSize(bodyW, bodyH)
+		a.splash.SetSize(a.width, a.height)
 		a.refreshAntennasScreen()
 		return a, nil
 	}
 
 	if pollMsg, ok := msg.(pollDataMsg); ok {
+		a.polled = true
 		switch {
 		case pollMsg.unavailable || pollMsg.err != nil:
 			a.bridgeOK = false
@@ -310,6 +359,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.pending = nil
 			return a, nil
 		}
+	}
+
+	if key, ok := msg.(tea.KeyMsg); ok && a.currentScreen == ScreenSplash && key.String() == "q" {
+		return a, tea.Quit
 	}
 
 	if key, ok := msg.(tea.KeyMsg); ok && a.currentScreen != ScreenSplash {
@@ -441,7 +494,7 @@ func (a *App) View() string {
 		return screens.Frame(t, a.renderTooSmall(), a.width, a.height)
 	}
 	if a.currentScreen == ScreenSplash {
-		return screens.Frame(t, a.splash.View(), a.width, a.height)
+		return a.splash.View()
 	}
 
 	bodyW, bodyH := a.bodySize()
