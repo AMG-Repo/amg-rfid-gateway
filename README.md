@@ -6,7 +6,7 @@ Edge Gateway for Raspberry Pi that connects RFID antennas to the cloud backend.
 
 This gateway acts as a bridge between RFID antennas (using raw TCP protocol) and the AMG-RFID cloud backend. It provides:
 
-- **Splash Screen**: ASCII art logo with version display and VPS connection status on startup
+- **Loading Screen**: AMG TagTrace · Gateway brand, version and a startup checklist (config, VPS, readers)
 - **Auto-Detect Configuration**: Binary automatically finds config.yaml in standard locations
 - **TUI Configurator**: Terminal-based configuration with full settings editing
 - **Local Caching**: SQLite-based buffering for offline operation
@@ -62,7 +62,7 @@ This gateway acts as a bridge between RFID antennas (using raw TCP protocol) and
 
 | Feature | Description |
 | --------- | ------------- |
-| **Splash Screen** | ASCII art logo with RFID waves, version, and VPS connection status |
+| **Loading Screen** | Brand, version and a startup checklist (config, VPS, readers) |
 | **Auto-Detect Config** | Binary searches config automatically in standard locations |
 | **SQLite Cache** | Thread-safe local storage with WAL mode for durability |
 | **Buffered Writes** | 1000-capacity channel with background flush every 1s |
@@ -77,53 +77,58 @@ This gateway acts as a bridge between RFID antennas (using raw TCP protocol) and
 
 ### TUI Configurator
 
-Interactive terminal interface using Bubbletea with splash screen and multiple screens:
+Interactive terminal interface (Bubbletea + lipgloss), in Spanish, on a solid
+Nox background that fills every cell of the terminal.
 
 ```bash
-# Run TUI configurator (auto-detects config)
-./gateway-tui
+# Homebrew install (the Raspberry Pi): the config is root-only, and sudo does
+# not see the Homebrew PATH, so use the full path and point at the config
+sudo GATEWAY_CONFIG=/etc/amg-rfid-gateway/config.yaml /home/linuxbrew/.linuxbrew/bin/gateway-tui
 
-# Or run directly with auto-detected config
+# Tarball install
+sudo GATEWAY_CONFIG=/etc/amg-rfid-gateway/config.yaml /opt/amg-rfid-gateway/gateway-tui
+
+# Local checkout (auto-detects config.yaml)
 ./gateway-tui
 ```
 
 **Flow:**
 
-1. **Splash Screen** (2 seconds): ASCII logo + version + VPS connection status
-2. **Main Menu**: Navigate to Antennas, Network, System, Settings, or Quit
+1. **Pantalla de carga**: the AMG │ TAGTRACE · GATEWAY brand, version, logo, gateway id and a
+   checklist: Configuración (config path), VPS (conectando… / en línea / sin conexión) and the
+   reader state. It shows "Cargando · q salir" until the gateway answers, then
+   "Enter continuar · se abre solo en 2 s · q salir". A failed VPS or reader still lets you in.
+2. **Shell with tabs**: a header container with the brand, `v<version> · <gateway_id>` and the tabs
+   `1 Antenas · 2 Red · 3 Sistema · 4 Configuración · 5 Salir`; the active tab is highlighted.
+   One footer line lists the keys that work on the current tab and "actualiza c/ 1 s".
 
-#### Splash Screen
+**Tabs:**
 
-![Splash Screen](docs/screenshots/splash.svg)
+- **Antenas**: one box per configured reader with its state as symbol and word
+  (`● conectado`, `◐ reconectando`, `○ deshabilitada`, `✕ sin conexión`), IP:port and last read
+  (time, EPC, RSSI), next to a fixed **Estado** box (VPS, cola, versión, gateway).
+- **Red**: connection state to the VPS and the local gateway.
+- **Sistema**: gateway id, company, version, uptime, cache and sync status.
+- **Configuración**: full configuration editor with field validation (gateway, company, cloud URL,
+  log level, queue limits, antennas with a `generic`/`zebra`/`chainway` protocol selector and
+  per-port locations for `chainway`). Changes stay in memory until saved with `s` and confirmed
+  with `y`; leaving with unsaved changes asks to save (`y`), discard (`d`) or stay (`n`).
 
-#### Main Menu
+**Keys:**
 
-![Main Menu](docs/screenshots/main-menu.svg)
+- `←/→` or `1`-`4` switch tabs; `5`, `q` or `Ctrl+C` quit
+- `↑/↓` select a reader on Antenas and move through fields in Configuración
+- Enter edits a field; `Esc` leaves an edit (in Configuración it goes back to Antenas)
+- While a field is being edited, every key goes to the editor (digits and arrows do not switch tabs)
+- In protocol fields, `←/→`, Space or Enter cycle the supported values
 
-#### Settings
+**Rendering:** the frame size depends only on the terminal size, so data updates never shift
+lines; status refreshes once per second; there are no animations; long values are cut with "…".
+Below 80×24 the TUI only shows "⚠ Agrandá la terminal" with the current size.
 
-![Settings](docs/screenshots/settings.svg)
-
-**Screens:**
-
-- **Antennas**: View all connected antennas, their status, reading counts, and last tag EPC/RSSI
-- **Network**: Connection state to cloud backend and VPS API
-- **System**: Gateway ID, company ID, version, backend/gateway uptime, cache size, sync status
-- **Settings**: Full TUI-based configuration editor with field validation
-  - Gateway ID, Company ID, Cloud URL, Log Level
-  - Queue Cap, Warning Threshold
-  - View antenna configurations and edit each antenna protocol with a constrained `generic`/`zebra`/`chainway` selector (plus per-port locations for `chainway`)
-  - Save changes explicitly with `s`, then confirm with `y`
-  - Leaving Settings with unsaved changes prompts to save, discard, or stay
-
-**Navigation:**
-
-- Arrow keys or `j/k` to navigate; navigable lists wrap at the first/last item
-- Enter to select/edit
-- In Settings protocol fields, `←/→`, Space, or Enter cycles supported values (`generic`, `zebra`, `chainway`)
-- In Settings, `s` opens save confirmation; `y` persists changes
-- `q` or `Ctrl+C` to quit
-- `Esc` to go back
+**Font:** the TUI does not choose the font, the terminal emulator does. The recommended terminal
+font is **Iosevka Term**; DejaVu Sans Mono (Raspberry Pi OS default) also renders every box and
+state glyph. Colors are truecolor and degrade to 256 colors.
 
 ### Updates
 
@@ -454,27 +459,8 @@ sudo tail -f /opt/amg-rfid-gateway/data/gateway.log
 
 ### TUI Configuration
 
-```bash
-# Launch TUI with splash screen and auto-detected config
-./gateway-tui
-
-# The TUI shows:
-# 1. Splash screen (2s): Logo, version, VPS status
-# 2. Main Menu: Navigate with arrow keys
-#    - Antennas: View antenna status and readings
-#    - Network: Cloud connection status
-#    - System: Gateway metrics and backend-reported uptime
-#    - Settings: Edit configuration fields; changes stay in memory until explicitly saved
-#    - Quit: Exit the TUI
-
-# Navigate with arrow keys or j/k; list navigation wraps
-# Enter to select/edit
-# In Settings, edits are not persisted until 's' save + 'y' confirm
-# If you leave Settings with unsaved edits, choose y save, d discard, or n stay
-# Antenna protocol fields cycle between generic and zebra; free-text protocol entry is not used
-# q or Ctrl+C to quit
-# Esc to go back
-```
+See [TUI Configurator](#tui-configurator) for how to launch it, its tabs and keys. Settings are
+not persisted until `s` save + `y` confirm.
 
 ### Health Check
 
