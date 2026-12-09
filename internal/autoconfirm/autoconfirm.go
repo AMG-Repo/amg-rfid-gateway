@@ -361,6 +361,12 @@ type Store interface {
 	LastConfirmationAction(uii string) (action string, ok bool, err error)
 }
 
+// Zones resolves the zone ("entrada", "salida", or empty) of a reading's
+// antenna ID.
+type Zones interface {
+	ReadingZone(antennaID string) string
+}
+
 // Confirmer registers a movement. Automatic requests are already claimed on
 // the Tracker by the auto-confirmer.
 type Confirmer interface {
@@ -373,18 +379,20 @@ type AutoConfirmer struct {
 	bus       *events.EventBus
 	store     Store
 	tools     verify.ToolStore
+	zones     Zones
 	confirmer Confirmer
 	work      chan job
 }
 
 // New creates an auto-confirmer for the tracker's passes. The confirmer must
-// claim on the same tracker.
-func New(tracker *Tracker, bus *events.EventBus, store Store, tools verify.ToolStore, confirmer Confirmer) *AutoConfirmer {
+// claim on the same tracker. zones may be nil: no antenna has a zone.
+func New(tracker *Tracker, bus *events.EventBus, store Store, tools verify.ToolStore, zones Zones, confirmer Confirmer) *AutoConfirmer {
 	return &AutoConfirmer{
 		tracker:   tracker,
 		bus:       bus,
 		store:     store,
 		tools:     tools,
+		zones:     zones,
 		confirmer: confirmer,
 		work:      make(chan job, confirmQueue),
 	}
@@ -414,7 +422,7 @@ func (a *AutoConfirmer) confirmPass(ctx context.Context, queued job) {
 	}
 	confirmed := false
 	defer func() { a.tracker.finish(j.uii, j.passID, confirmed) }()
-	action, ok := a.direction(j.uii, a.tracker.Now())
+	action, ok := a.direction(j.uii, j.lastAntenna, a.tracker.Now())
 	if !ok {
 		// Left for a manual confirm.
 		a.tracker.drop(j.uii, j.passID)
@@ -443,8 +451,10 @@ func (a *AutoConfirmer) confirmPass(ctx context.Context, queued job) {
 // unsynced confirmation queued, no confirmation within the Cooldown before
 // now: the opposite of its last local confirmation and the one implied by its
 // known, non-blank cached location (warehouse -> salida, else entrada) when
-// both agree, or whichever exists alone; ok is false otherwise.
-func (a *AutoConfirmer) direction(uii string, now time.Time) (verify.Action, bool) {
+// both agree, or whichever exists alone. With neither, a pass read last by an
+// entrada antenna enters the tag (its first entry into the warehouse); ok is
+// false otherwise.
+func (a *AutoConfirmer) direction(uii, antenna string, now time.Time) (verify.Action, bool) {
 	kanban, err := a.store.GetKanbanByUII(uii)
 	if err != nil {
 		log.Printf("[AutoConfirm] Failed to look up kanban for %s: %v", uii, err)
@@ -513,6 +523,9 @@ func (a *AutoConfirmer) direction(uii string, now time.Time) (verify.Action, boo
 		return local, true
 	case known:
 		return cached, true
+	}
+	if a.zones != nil && a.zones.ReadingZone(antenna) == string(verify.ActionEntrada) {
+		return verify.ActionEntrada, true
 	}
 	log.Printf("[AutoConfirm] Skipped %s: no local movement and no known location", uii)
 	return "", false

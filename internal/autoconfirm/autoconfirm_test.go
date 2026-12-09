@@ -106,7 +106,7 @@ func newEnv(t *testing.T, online bool) *env {
 		e.vps = newFakeVPS(t)
 		e.svc.VPS = httpclient.NewVPSClient(e.vps.URL, 2*time.Second, httpclient.StaticToken("tok"))
 	}
-	e.ac = New(e.tracker, bus, store, storeTools{store}, e.svc)
+	e.ac = New(e.tracker, bus, store, storeTools{store}, testZones, e.svc)
 	e.auto = bus.SubscribeAutoConfirmed()
 	return e
 }
@@ -986,6 +986,65 @@ func TestWorker_DirectionFromLastLocalConfirmation(t *testing.T) {
 				t.Errorf("VPS confirms = %d, sent %v; want one %s", n, sent["action"], tc.want)
 			}
 		})
+	}
+}
+
+// testZones maps the antennas of newEnv's reads to their zones; ant-1 and
+// any other antenna have none.
+var testZones = zoneMap{"ant-in": "entrada", "ant-out": "salida"}
+
+type zoneMap map[string]string
+
+func (z zoneMap) ReadingZone(antennaID string) string { return z[antennaID] }
+
+// A tag with no local movement and no known location enters on its first pass
+// read last by an entrada antenna; any other antenna leaves it for a manual
+// confirm. A known location still decides as before.
+func TestWorker_FirstPassAtEntradaAntennaEnters(t *testing.T) {
+	tests := []struct {
+		name     string
+		location *string
+		antenna  string
+		want     string // "" = nothing sent
+	}{
+		{"no location, entrada antenna", nil, "ant-in", "entrada"},
+		{"blank location, entrada antenna", loc("  "), "ant-in", "entrada"},
+		{"no location, salida antenna", nil, "ant-out", ""},
+		{"no location, antenna without zone", nil, "ant-1", ""},
+		{"warehouse location, entrada antenna", loc("Almacén General"), "ant-in", "salida"},
+		{"outside location, entrada antenna", loc("Línea 3"), "ant-in", "entrada"},
+		{"warehouse location, salida antenna", loc("Almacén General"), "ant-out", "salida"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, true)
+			e.link(t, "E1", tc.location)
+			last := e.reads("E1", tc.antenna, t0, 3)
+			e.tick(last.Add(ended))
+
+			sent, _ := e.vps.last.Load().(map[string]any)
+			if tc.want == "" {
+				if n := e.vps.confirms.Load(); n != 0 {
+					t.Errorf("VPS confirms = %d, want 0", n)
+				}
+				return
+			}
+			if n := e.vps.confirms.Load(); n != 1 || sent["action"] != tc.want {
+				t.Errorf("VPS confirms = %d, sent %v; want one %s", n, sent["action"], tc.want)
+			}
+		})
+	}
+}
+
+// The zone of the antenna that read a pass last decides, not an earlier one.
+func TestWorker_FirstPassUsesLastAntennaZone(t *testing.T) {
+	e := newEnv(t, true)
+	e.link(t, "E1", nil)
+	e.reads("E1", "ant-in", t0, 2)
+	last := e.reads("E1", "ant-1", t0.Add(3*time.Second), 2)
+	e.tick(last.Add(ended))
+	if n := e.vps.confirms.Load(); n != 0 {
+		t.Errorf("VPS confirms = %d, want 0 when the last antenna has no zone", n)
 	}
 }
 

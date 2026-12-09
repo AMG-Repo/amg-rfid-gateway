@@ -838,3 +838,35 @@ func TestKnownLocationAction(t *testing.T) {
 		}
 	}
 }
+
+// A reading's antenna ID is either a reader ID or a location its port maps
+// to; a port location takes the zone of the reader that maps it.
+func TestReadingZone(t *testing.T) {
+	antennas := []config.AntennaConfig{
+		{ID: "UR4-001", Zone: "Entrada", PortLocations: map[int]string{1: "almacen", 2: "linea"}},
+		{ID: "UR4-002", Zone: "salida", PortLocations: map[int]string{1: "patio"}},
+		{ID: "UR4-003", Zone: "", PortLocations: map[int]string{1: "taller"}},
+	}
+	verifier := NewVerifier(nil, antennas)
+
+	tests := []struct {
+		antennaID string
+		wantZone  string
+	}{
+		{"UR4-001", "entrada"},
+		{"almacen", "entrada"},
+		{"linea", "entrada"},
+		{"patio", "salida"},
+		{"UR4-003", ""},
+		{"taller", ""},
+		{"unknown", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.antennaID, func(t *testing.T) {
+			if got := verifier.ReadingZone(tt.antennaID); got != tt.wantZone {
+				t.Errorf("ReadingZone(%q) = %q, want %q", tt.antennaID, got, tt.wantZone)
+			}
+		})
+	}
+}

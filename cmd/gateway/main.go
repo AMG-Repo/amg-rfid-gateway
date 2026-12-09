@@ -182,6 +182,7 @@ func main() {
 		eventBus,
 		localStore,
 		toolStoreAdapter,
+		verifier,
 		&confirm.Service{Store: localStore, VPS: vpsClient, CompanyID: cfg.CompanyID, MaxPending: maxPending, Claimer: tracker},
 	)
 
