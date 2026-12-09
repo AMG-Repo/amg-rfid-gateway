@@ -75,16 +75,12 @@ func TestAntennasScreen_NavigationEmptyListNoops(t *testing.T) {
 	}
 }
 
-func TestAntennasScreen_HelpMatchesNavigationControls(t *testing.T) {
+func TestAntennasScreen_SelectedReaderIsMarked(t *testing.T) {
 	m := NewAntennasScreen()
-	m.SetAntennas([]AntennaInfo{{ID: "ant-01", Connected: true}})
-	view := m.View()
-
-	if !contains(view, "↑/k up") {
-		t.Fatalf("view should document up/k navigation, got %q", view)
-	}
-	if !contains(view, "↓/j down") {
-		t.Fatalf("view should document down/j navigation, got %q", view)
+	m.SetSize(80, 19)
+	m.SetAntennas([]AntennaInfo{{ID: "ant-01", Enabled: true}, {ID: "ant-02", Enabled: true}})
+	if !contains(m.View(), "▸ ant-01") {
+		t.Fatalf("first reader should be marked as selected, got %q", m.View())
 	}
 }
 
@@ -171,31 +167,20 @@ func TestAntennasScreen_SetSize(t *testing.T) {
 
 func TestAntennasScreen_View(t *testing.T) {
 	m := NewAntennasScreen()
+	m.SetSize(80, 19)
+	if !contains(m.View(), "Sin antenas configuradas") {
+		t.Error("empty list should say 'Sin antenas configuradas'")
+	}
+	m.SetStatus(SystemStatus{SyncStatus: "online"}, true, "1.0")
+	m.SetAntennas([]AntennaInfo{
+		{ID: "ant-01", IP: "192.168.1.101", Port: 10001, Enabled: true, HasData: true, Connected: true},
+		{ID: "ant-02", Enabled: true, HasData: true},
+		{ID: "ant-03", Enabled: false},
+	})
 	view := m.View()
-
-	if view == "" {
-		t.Error("view should not be empty")
-	}
-
-	// With empty antennas, should show "No antennas detected" message
-	if !contains(view, "No antennas detected") {
-		t.Error("view should show 'No antennas detected' message when empty")
-	}
-
-	// Set test antennas and verify table headers
-	testAntennas := []AntennaInfo{
-		{ID: "ant-01", Type: "MTI", IP: "192.168.1.101", Port: 10001, Connected: true, ReadingCount: 150, LastTagEPC: "E2001234567890ABCDEF", LastTagRSSI: -45, AutoReading: true, ErrorCount: 0},
-		{ID: "ant-02", Type: "MTI", IP: "192.168.1.102", Port: 10002, Connected: true, ReadingCount: 89, LastTagEPC: "E2009876543210FEDCBA", LastTagRSSI: -52, AutoReading: true, ErrorCount: 2},
-	}
-	m.SetAntennas(testAntennas)
-
-	view = m.View()
-
-	// Should contain table headers (actual view uses "ID" and "Status" in header row)
-	expectedHeaders := []string{"ID", "Status", "Reads", "Errors", "Auto", "Last Tag"}
-	for _, header := range expectedHeaders {
-		if !contains(view, header) {
-			t.Errorf("view should contain %q", header)
+	for _, want := range []string{"● conectado", "192.168.1.101:10001", "◐ reconectando", "○ deshabilitada", "Estado", "● en línea", "v1.0"} {
+		if !contains(view, want) {
+			t.Errorf("view should contain %q", want)
 		}
 	}
 }

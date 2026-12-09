@@ -2,7 +2,9 @@
 package tui
 
 import (
+	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -13,115 +15,75 @@ import (
 	"github.com/amg-rfid/amg-rfid-gateway/internal/tui/screens"
 )
 
-// PollInterval is the interval between data polls from the bridge (only when screen is active).
-const PollInterval = 5 * time.Second
+// RefreshInterval is the single status refresh tick (S7: one 1 s loop, no per-reading events).
+const RefreshInterval = time.Second
+
+// Minimum terminal size for the shell layout.
+const (
+	MinWidth  = 80
+	MinHeight = 24
+)
 
 // Screen represents the current active screen in the TUI.
 type Screen int
 
 const (
-	// ScreenMainMenu is the main menu screen.
-	ScreenMainMenu Screen = iota
-	// ScreenAntennas shows antenna status.
-	ScreenAntennas
-	// ScreenNetwork shows network status.
+	// ScreenAntennas shows antenna status (tab 1).
+	ScreenAntennas Screen = iota
+	// ScreenNetwork shows network status (tab 2).
 	ScreenNetwork
-	// ScreenStatus shows system status.
+	// ScreenStatus shows system status (tab 3).
 	ScreenStatus
+	// ScreenSettings is the settings configuration screen (tab 4).
+	ScreenSettings
 	// ScreenSplash is the splash screen.
 	ScreenSplash
-	// ScreenSettings is the settings configuration screen.
-	ScreenSettings
 )
+
+// tabs is the ordered tab bar; "5 Salir" quits and is not a screen.
+var tabs = []struct {
+	screen Screen
+	key    string
+	label  string
+}{
+	{ScreenAntennas, "1", "Antenas"},
+	{ScreenNetwork, "2", "Red"},
+	{ScreenStatus, "3", "Sistema"},
+	{ScreenSettings, "4", "Configuración"},
+}
+
+// leaveTarget is where the shell goes once Settings lets it leave.
+type leaveTarget struct {
+	quit   bool
+	screen Screen
+}
 
 // App is the main TUI application model.
 type App struct {
-	// Current active screen
 	currentScreen Screen
 
-	// Screen models
-	mainMenu screens.MainScreenModel
 	antennas screens.AntennasScreenModel
 	network  screens.NetworkScreenModel
 	status   screens.StatusScreenModel
 	splash   screens.SplashScreenModel
 	settings screens.SettingsScreenModel
 
-	// Terminal dimensions
 	width  int
 	height int
 
-	// Config
-	cfg *config.GatewayConfig
-
-	// Config path for saving
+	cfg        *config.GatewayConfig
 	configPath string
+	version    string
+	theme      screens.Theme
 
-	// Version string
-	version string
-
-	// Styles
-	styles *Styles
-
-	// Bridge client for communicating with gateway
 	bridgeClient *BridgeClient
 
-	// Last fetched data
 	lastStatus   screens.SystemStatus
 	lastAntennas []screens.AntennaInfo
-}
+	bridgeOK     bool
 
-// Styles holds the lipgloss styles for the TUI.
-type Styles struct {
-	Title        lipgloss.Style
-	Subtitle     lipgloss.Style
-	MenuItem     lipgloss.Style
-	MenuSelected lipgloss.Style
-	StatusOK     lipgloss.Style
-	StatusError  lipgloss.Style
-	StatusWarn   lipgloss.Style
-	TableHeader  lipgloss.Style
-	TableCell    lipgloss.Style
-	Help         lipgloss.Style
-}
-
-// NewStyles creates the default styles for the TUI.
-func NewStyles() *Styles {
-	return &Styles{
-		Title: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")).
-			MarginLeft(2).
-			MarginBottom(1),
-		Subtitle: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#B8B8B8")).
-			MarginLeft(2).
-			MarginBottom(1),
-		MenuItem: lipgloss.NewStyle().
-			MarginLeft(4).
-			Padding(0, 1),
-		MenuSelected: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")).
-			MarginLeft(4).
-			Padding(0, 1).
-			Background(lipgloss.Color("#2A2A2A")),
-		StatusOK: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#04B575")),
-		StatusError: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#FF4672")),
-		StatusWarn: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#F9D71C")),
-		TableHeader: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("#7D56F4")),
-		TableCell: lipgloss.NewStyle().
-			Padding(0, 1),
-		Help: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#666666")).
-			MarginTop(1).
-			MarginLeft(2),
-	}
+	// pending is where to go after Settings resolves its unsaved-changes prompt.
+	pending *leaveTarget
 }
 
 // NewApp creates a new TUI application.
@@ -133,14 +95,11 @@ func NewApp(cfgPath string, version string) (*App, error) {
 		cfg = config.LoadFromEnv()
 	}
 
-	styles := NewStyles()
-
 	// Create bridge client
 	bridgeClient := NewBridgeClient(cfg.SocketPath)
 
 	app := &App{
 		currentScreen: ScreenSplash,
-		mainMenu:      screens.NewMainScreen(),
 		antennas:      screens.NewAntennasScreen(),
 		network:       screens.NewNetworkScreen(),
 		status:        screens.NewStatusScreen(),
@@ -149,7 +108,7 @@ func NewApp(cfgPath string, version string) (*App, error) {
 		cfg:           cfg,
 		configPath:    cfgPath,
 		version:       version,
-		styles:        styles,
+		theme:         screens.NoxTheme(),
 		bridgeClient:  bridgeClient,
 	}
 
@@ -164,7 +123,6 @@ func NewApp(cfgPath string, version string) (*App, error) {
 func (a *App) Init() tea.Cmd {
 	// Initialize all screens
 	cmds := []tea.Cmd{
-		a.mainMenu.Init(),
 		a.antennas.Init(),
 		a.network.Init(),
 		a.status.Init(),
@@ -179,9 +137,10 @@ func (a *App) Init() tea.Cmd {
 
 // pollDataMsg is sent when data is polled from the bridge.
 type pollDataMsg struct {
-	status   screens.SystemStatus
-	antennas []screens.AntennaInfo
-	err      error
+	status      screens.SystemStatus
+	antennas    []screens.AntennaInfo
+	err         error
+	unavailable bool
 }
 
 type settingsSaveErrorMsg struct {
@@ -193,7 +152,7 @@ func (a *App) pollData() tea.Cmd {
 	return func() tea.Msg {
 		// Check if bridge is available
 		if !a.bridgeClient.IsAvailable() {
-			return pollDataMsg{err: nil} // Silently skip if bridge not available
+			return pollDataMsg{unavailable: true}
 		}
 
 		// Fetch status
@@ -242,6 +201,7 @@ func (a *App) pollData() tea.Cmd {
 				LastTagRSSI:  ant.LastTagRSSI,
 				AutoReading:  ant.AutoReading,
 				ErrorCount:   ant.ErrorCount,
+				LastReadAt:   ant.LastReadAt,
 			}
 		}
 
@@ -263,127 +223,182 @@ func countConnectedAntennas(antennas []antenna.AntennaStatus) int {
 	return count
 }
 
+// refreshTick schedules the next poll; it is the only refresh loop.
+func (a *App) refreshTick() tea.Cmd {
+	return tea.Tick(RefreshInterval, func(time.Time) tea.Msg {
+		return a.pollData()()
+	})
+}
+
+// mergeAntennas combines configured antennas (ID, IP:port, enabled) with live bridge status.
+func (a *App) mergeAntennas(live []screens.AntennaInfo) []screens.AntennaInfo {
+	if a.cfg == nil || len(a.cfg.Antennas) == 0 {
+		out := make([]screens.AntennaInfo, len(live))
+		for i, l := range live {
+			l.Enabled, l.HasData = true, true
+			out[i] = l
+		}
+		return out
+	}
+	byID := make(map[string]screens.AntennaInfo, len(live))
+	for _, l := range live {
+		byID[l.ID] = l
+	}
+	out := make([]screens.AntennaInfo, 0, len(a.cfg.Antennas))
+	for _, c := range a.cfg.Antennas {
+		info, ok := byID[c.ID]
+		info.ID, info.IP, info.Port, info.Enabled, info.HasData = c.ID, c.IP, c.Port, c.Enabled, ok
+		out = append(out, info)
+	}
+	return out
+}
+
+func (a *App) refreshAntennasScreen() {
+	a.antennas.SetAntennas(a.mergeAntennas(a.lastAntennas))
+	a.antennas.SetStatus(a.lastStatus, a.bridgeOK, a.version)
+}
+
 // Update handles messages and updates the application state.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	// NEGATIVE: Handle quit first
-	if msg, ok := msg.(tea.KeyMsg); ok {
-		if msg.Type == tea.KeyCtrlC {
-			return a, tea.Quit
-		}
+	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyCtrlC {
+		return a, tea.Quit
+	}
 
-		// Global ESC to go back to main menu. Settings owns Esc so it can protect unsaved edits.
-		if msg.Type == tea.KeyEsc && a.currentScreen != ScreenMainMenu && a.currentScreen != ScreenSettings {
-			a.currentScreen = ScreenMainMenu
-			return a, nil
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		a.width, a.height = size.Width, size.Height
+		bodyW, bodyH := a.bodySize()
+		a.antennas.SetSize(bodyW, bodyH)
+		a.network.SetSize(bodyW, bodyH)
+		a.status.SetSize(bodyW, bodyH)
+		a.settings.SetSize(bodyW, bodyH)
+		a.refreshAntennasScreen()
+		return a, nil
+	}
+
+	if pollMsg, ok := msg.(pollDataMsg); ok {
+		switch {
+		case pollMsg.unavailable || pollMsg.err != nil:
+			a.bridgeOK = false
+		default:
+			a.bridgeOK = true
+			a.lastStatus = pollMsg.status
+			a.lastAntennas = pollMsg.antennas
+			a.status.SetStatus(pollMsg.status)
 		}
+		a.refreshAntennasScreen()
+		return a, a.refreshTick()
 	}
 
 	if a.currentScreen == ScreenSettings {
 		if saveErr, ok := msg.(settingsSaveErrorMsg); ok {
 			a.settings.SetSaveError(saveErr.err)
+			a.pending = nil
 			return a, nil
 		}
 		if screens.IsSettingsSaveMsg(msg) {
 			return a.handleSettingsSave(msg)
 		}
 		if screens.IsSettingsBackMsg(msg) {
-			a.currentScreen = ScreenMainMenu
-			return a, nil
+			return a, a.leaveSettings()
 		}
 		if screens.IsSettingsDiscardChangesMsg(msg) {
 			a.settings.SetConfig(a.cfg)
 			a.settings.SetSaveError(nil)
-			a.currentScreen = ScreenMainMenu
-			return a, nil
+			return a, a.leaveSettings()
 		}
 		if screens.IsSettingsStayMsg(msg) {
+			a.pending = nil
 			return a, nil
 		}
 	}
 
-	// NEGATIVE: Handle window resize
-	if msg, ok := msg.(tea.WindowSizeMsg); ok {
-		a.width = msg.Width
-		a.height = msg.Height
-		// Propagate to all screens
-		a.mainMenu.SetSize(msg.Width, msg.Height)
-		a.antennas.SetSize(msg.Width, msg.Height)
-		a.network.SetSize(msg.Width, msg.Height)
-		a.status.SetSize(msg.Width, msg.Height)
-		a.settings.SetSize(msg.Width, msg.Height)
-		return a, nil
+	if key, ok := msg.(tea.KeyMsg); ok && a.currentScreen != ScreenSplash {
+		if model, cmd, handled := a.handleShellKey(key); handled {
+			return model, cmd
+		}
 	}
 
-	// Handle poll data message
-	if pollMsg, ok := msg.(pollDataMsg); ok {
-		if pollMsg.err == nil {
-			// Update last fetched data
-			a.lastStatus = pollMsg.status
-			a.lastAntennas = pollMsg.antennas
-
-			// Update screens with new data
-			a.status.SetStatus(pollMsg.status)
-			a.antennas.SetAntennas(pollMsg.antennas)
-		}
-
-		// Schedule next poll ONLY if we're on a data screen
-		if a.currentScreen == ScreenAntennas || a.currentScreen == ScreenStatus {
-			return a, tea.Tick(PollInterval, func(time.Time) tea.Msg {
-				return a.pollData()()
-			})
-		}
-		// Don't poll if we're on main menu or network screen
-		return a, nil
-	}
-
-	// HAPPY PATH: Route messages to current screen
 	switch a.currentScreen {
-	case ScreenMainMenu:
-		newModel, cmd := a.mainMenu.Update(msg)
-		a.mainMenu = newModel.(screens.MainScreenModel)
-
-		// Check for navigation
-		if screen := a.mainMenu.GetSelectedScreen(); screen != "" {
-			navCmd := a.navigateTo(screen)
-			return a, tea.Batch(cmd, navCmd)
-		}
-
-		return a, cmd
-
 	case ScreenAntennas:
 		newModel, cmd := a.antennas.Update(msg)
 		a.antennas = newModel.(screens.AntennasScreenModel)
 		return a, cmd
-
 	case ScreenNetwork:
 		newModel, cmd := a.network.Update(msg)
 		a.network = newModel.(screens.NetworkScreenModel)
 		return a, cmd
-
 	case ScreenStatus:
 		newModel, cmd := a.status.Update(msg)
 		a.status = newModel.(screens.StatusScreenModel)
 		return a, cmd
-
 	case ScreenSplash:
 		newModel, cmd := a.splash.Update(msg)
 		a.splash = newModel.(screens.SplashScreenModel)
-
-		// Check if splash is done and should advance to main menu
 		if a.splash.ShouldAdvanceToMenu() {
-			a.currentScreen = ScreenMainMenu
+			a.currentScreen = ScreenAntennas
 		}
-
 		return a, cmd
-
 	case ScreenSettings:
 		newModel, cmd := a.settings.Update(msg)
 		a.settings = newModel.(screens.SettingsScreenModel)
 		return a, cmd
-
-	default:
-		return a, nil
 	}
+	return a, nil
+}
+
+// handleShellKey processes tab/quit keys. Settings keeps keys while editing or prompting.
+func (a *App) handleShellKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if a.currentScreen == ScreenSettings && a.settings.CapturesKey(key) {
+		return a, nil, false
+	}
+	var target *leaveTarget
+	switch s := key.String(); s {
+	case "q", "5":
+		target = &leaveTarget{quit: true}
+	case "1", "2", "3", "4":
+		target = &leaveTarget{screen: tabs[int(s[0]-'1')].screen}
+	case "left":
+		if a.currentScreen > ScreenAntennas {
+			target = &leaveTarget{screen: a.currentScreen - 1}
+		}
+	case "right":
+		if a.currentScreen < ScreenSettings {
+			target = &leaveTarget{screen: a.currentScreen + 1}
+		}
+	}
+	if target == nil {
+		// ←/→ at the ends are no-ops for the shell, not content keys.
+		return a, nil, key.Type == tea.KeyLeft || key.Type == tea.KeyRight
+	}
+	if !target.quit && target.screen == a.currentScreen {
+		return a, nil, true
+	}
+	if a.currentScreen == ScreenSettings && a.settings.HasChanges() {
+		// Reuse Settings' own unsaved-changes prompt (opened by Esc).
+		a.pending = target
+		newModel, cmd := a.settings.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		a.settings = newModel.(screens.SettingsScreenModel)
+		return a, cmd, true
+	}
+	return a, a.goTo(*target), true
+}
+
+func (a *App) goTo(t leaveTarget) tea.Cmd {
+	if t.quit {
+		return tea.Quit
+	}
+	a.currentScreen = t.screen
+	return nil
+}
+
+// leaveSettings applies the pending target (Esc alone returns to Antenas).
+func (a *App) leaveSettings() tea.Cmd {
+	t := leaveTarget{screen: ScreenAntennas}
+	if a.pending != nil {
+		t = *a.pending
+	}
+	a.pending = nil
+	return a.goTo(t)
 }
 
 func (a *App) handleSettingsSave(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -404,59 +419,123 @@ func (a *App) handleSettingsSave(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.cfg = newCfg
 	a.settings.SetConfig(newCfg)
 	a.settings.SetSaveError(nil)
+	a.refreshAntennasScreen()
 	if screens.SettingsSaveLeavesAfterSave(msg) {
-		a.currentScreen = ScreenMainMenu
+		return a, a.leaveSettings()
 	}
 	return a, nil
 }
 
-// View renders the current screen.
-func (a *App) View() string {
-	if a.width == 0 || a.height == 0 {
-		return "Loading..."
-	}
-
-	switch a.currentScreen {
-	case ScreenMainMenu:
-		return a.mainMenu.View()
-	case ScreenAntennas:
-		return a.antennas.View()
-	case ScreenNetwork:
-		return a.network.View()
-	case ScreenStatus:
-		return a.status.View()
-	case ScreenSplash:
-		return a.splash.View()
-	case ScreenSettings:
-		return a.settings.View()
-	default:
-		return "Unknown screen"
-	}
+// header is 3 rows, footer 1 row.
+func (a *App) bodySize() (int, int) {
+	return a.width, max(0, a.height-4)
 }
 
-// navigateTo changes to the specified screen and starts polling if needed.
-func (a *App) navigateTo(screen string) tea.Cmd {
-	prevScreen := a.currentScreen
-
-	switch screen {
-	case "antennas":
-		a.currentScreen = ScreenAntennas
-	case "network":
-		a.currentScreen = ScreenNetwork
-	case "status":
-		a.currentScreen = ScreenStatus
-	case "settings":
-		a.currentScreen = ScreenSettings
-	case "quit":
-		// Quit is handled by returning tea.Quit from Update
-	default:
-		a.currentScreen = ScreenMainMenu
+// View renders the full frame: exactly width×height opaque cells.
+func (a *App) View() string {
+	t := a.theme
+	if a.width == 0 || a.height == 0 {
+		return "Cargando…"
+	}
+	if a.width < MinWidth || a.height < MinHeight {
+		return screens.Frame(t, a.renderTooSmall(), a.width, a.height)
+	}
+	if a.currentScreen == ScreenSplash {
+		return screens.Frame(t, a.splash.View(), a.width, a.height)
 	}
 
-	// Start immediate poll when entering a data screen
-	if a.currentScreen != prevScreen &&
-		(a.currentScreen == ScreenAntennas || a.currentScreen == ScreenStatus) {
-		return a.pollData()
+	bodyW, bodyH := a.bodySize()
+	var body string
+	switch a.currentScreen {
+	case ScreenAntennas:
+		body = a.antennas.View()
+	case ScreenNetwork:
+		body = a.network.View()
+	case ScreenStatus:
+		body = a.status.View()
+	case ScreenSettings:
+		body = clipAroundCursor(a.settings.View(), bodyH)
 	}
-	return nil
+	parts := append(a.renderHeader(), screens.Frame(t, body, bodyW, bodyH), a.renderFooter())
+	return screens.Frame(t, strings.Join(parts, "\n"), a.width, a.height)
+}
+
+func (a *App) renderHeader() []string {
+	t := a.theme
+	w := a.width
+	ring := t.Base.Foreground(screens.ColorRing)
+	gw := ""
+	if a.cfg != nil {
+		gw = a.cfg.GatewayID
+	}
+	version := a.version
+	if version != "" && !strings.HasPrefix(version, "v") {
+		version = "v" + version
+	}
+	// Brand + borders take priority; the right side truncates first.
+	right := t.Dim.Render(screens.Truncate(version+" · "+gw, max(1, w-lipgloss.Width(brand(t))-12)))
+	left := brand(t)
+	rw := lipgloss.Width(right)
+	lw := lipgloss.Width(left)
+	top := ring.Render("╭─ ") + left + ring.Render(" "+strings.Repeat("─", max(1, w-lw-rw-8))+" ") + right + ring.Render(" ─╮")
+
+	var tabLine []string
+	for _, tab := range tabs {
+		if tab.screen == a.currentScreen {
+			tabLine = append(tabLine, t.TabActive.Render(" "+tab.key+" "+tab.label+" "))
+		} else {
+			tabLine = append(tabLine, t.Base.Render(" ")+t.Key.Render(tab.key)+t.Text.Render(" "+tab.label+" "))
+		}
+	}
+	tabLine = append(tabLine, t.Base.Render(" ")+t.Key.Render("5")+t.Text.Render(" Salir "))
+	mid := ring.Render("│") + t.Base.Render(" ") + screens.PadRight(t, strings.Join(tabLine, t.Dim.Render("·")), w-4) + t.Base.Render(" ") + ring.Render("│")
+	bottom := ring.Render("╰" + strings.Repeat("─", w-2) + "╯")
+	return []string{top, mid, bottom}
+}
+
+func (a *App) renderFooter() string {
+	t := a.theme
+	k, d := t.Key.Render, t.Dim.Render
+	left := k("←/→") + d(" o ") + k("1-5") + d(" sección  ")
+	if a.currentScreen == ScreenAntennas {
+		left += k("↑/↓") + d(" lector  ")
+	}
+	left += k("q") + d(" salir")
+	return screens.SpreadLine(t, left, d("actualiza c/ 1 s"), a.width)
+}
+
+func (a *App) renderTooSmall() string {
+	t := a.theme
+	msg := t.Warning.Render("⚠ Agrandá la terminal") + "\n" +
+		t.Dim.Render(fmt.Sprintf("Mínimo %d×%d · ahora %d×%d", MinWidth, MinHeight, a.width, a.height))
+	return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, msg,
+		lipgloss.WithWhitespaceBackground(screens.ColorBgPrimary))
+}
+
+// clipAroundCursor keeps long tab content within height rows, scrolling so the
+// "▸" cursor line stays visible.
+func clipAroundCursor(content string, height int) string {
+	lines := strings.Split(content, "\n")
+	if len(lines) <= height || height <= 0 {
+		return content
+	}
+	cur := 0
+	for i, l := range lines {
+		if strings.Contains(l, "▸") {
+			cur = i
+			break
+		}
+	}
+	start := 0
+	if cur >= height {
+		start = cur - height + 1
+	}
+	return strings.Join(lines[start:start+height], "\n")
+}
+
+// brand renders the TagTrace text brand: "AMG │ TAGTRACE · GATEWAY" with a red M.
+func brand(t screens.Theme) string {
+	return t.Text.Bold(true).Render("A") + t.Error.Bold(true).Render("M") + t.Text.Bold(true).Render("G") +
+		t.Base.Foreground(screens.ColorBorder).Render(" │ ") +
+		t.Text.Bold(true).Render("TAGTRACE") + t.Dim.Render(" · GATEWAY")
 }

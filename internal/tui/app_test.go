@@ -216,14 +216,14 @@ func TestApp_SettingsUnsavedExitProtection(t *testing.T) {
 		{
 			name:          "save confirms changes and leaves settings",
 			decisionKey:   tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")},
-			wantScreen:    ScreenMainMenu,
+			wantScreen:    ScreenAntennas,
 			wantPersisted: "gateway-unsaved",
 			wantVisible:   "gateway-unsaved",
 		},
 		{
 			name:          "discard leaves settings without saving",
 			decisionKey:   tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")},
-			wantScreen:    ScreenMainMenu,
+			wantScreen:    ScreenAntennas,
 			wantPersisted: "gateway-original",
 			wantVisible:   "gateway-original",
 		},
@@ -357,7 +357,7 @@ func TestApp_SettingsSaveIntentWithAntennaCRUDDrafts(t *testing.T) {
 			},
 			save:              false,
 			wantSavedIDs:      []string{"dock", "exit"},
-			wantCurrentScreen: ScreenMainMenu,
+			wantCurrentScreen: ScreenAntennas,
 		},
 	}
 
@@ -409,12 +409,12 @@ func TestApp_SettingsEscWithoutUnsavedChangesGoesBack(t *testing.T) {
 		app = newModel.(*App)
 	}
 
-	assert.Equal(t, ScreenMainMenu, app.currentScreen)
+	assert.Equal(t, ScreenAntennas, app.currentScreen)
 }
 
 func TestApp_PollDataStatusUptimeUpdatesStatusScreen(t *testing.T) {
 	app := &App{
-		currentScreen: ScreenMainMenu,
+		currentScreen: ScreenAntennas,
 		status:        screens.NewStatusScreen(),
 	}
 
@@ -426,7 +426,7 @@ func TestApp_PollDataStatusUptimeUpdatesStatusScreen(t *testing.T) {
 	})
 	app = newModel.(*App)
 
-	require.Nil(t, cmd)
+	require.NotNil(t, cmd, "the 1 s refresh loop schedules the next tick")
 	assert.Equal(t, time.Hour+23*time.Minute, app.lastStatus.Uptime)
 	assert.Equal(t, time.Hour+23*time.Minute, app.status.GetStatus().Uptime)
 	assert.Contains(t, app.status.View(), "1h 23m")

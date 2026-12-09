@@ -790,6 +790,19 @@ func (m SettingsScreenModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// CapturesKey reports whether Settings must receive msg instead of the shell:
+// while a field or antenna form is being edited, a prompt is open, or ←/→
+// cycle the protocol of the selected antenna field.
+func (m SettingsScreenModel) CapturesKey(msg tea.KeyMsg) bool {
+	if m.editing || m.promptMode != settingsPromptNone || m.antennaEditor.mode != antennaEditorModeList {
+		return true
+	}
+	if msg.Type == tea.KeyLeft || msg.Type == tea.KeyRight {
+		return m.isAntennaProtocolField()
+	}
+	return false
+}
+
 func (m SettingsScreenModel) shouldRouteToAntennaEditor(msg tea.KeyMsg) bool {
 	if m.antennaEditor.mode != antennaEditorModeList {
 		return true
